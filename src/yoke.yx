@@ -20,12 +20,39 @@ import std.hash
 import std.http.server
 import std.io
 import std.json
+import std.log
 import std.net
 import std.path
 import std.time
 import template
 
 pub type Response = server.Response
+
+// ───────────────────────── signals and logs ─────────────────────────
+
+/// The signals the framework sends. `detail` is the status for the request ones, the template's name or the
+/// flashed message; applications send their own with `c.emit`.
+pub const REQUEST_STARTED: Text = "request_started"
+pub const REQUEST_FINISHED: Text = "request_finished"
+pub const REQUEST_FAILED: Text = "request_failed"
+pub const TEMPLATE_RENDERED: Text = "template_rendered"
+pub const MESSAGE_FLASHED: Text = "message_flashed"
+
+pub struct Event { name: String, detail: String }
+
+/// One message of `c.info` and the like, with the request it came from.
+pub struct LogRecord { level: String, message: String, method: String, path: String, endpoint: String }
+
+fn level_rank(level: view String) -> Int {
+  if level.eq("debug") { return 0 }
+  if level.eq("info") { return 1 }
+  if level.eq("warn") { return 2 }
+  return 3
+}
+
+fn valid_level(level: view String) -> Bool {
+  return level.eq("debug") || level.eq("info") || level.eq("warn") || level.eq("error")
+}
 
 pub fn escape(s: view String) -> String { return template.escape(s) }
 
@@ -110,6 +137,10 @@ pub struct Config {
   csrf: Bool,
   /// largest request body
   max_body: Int,
+  /// the least serious level that is logged: debug, info, warn or error
+  log_level: String,
+  /// one line per request, at level info
+  access_log: Bool,
 }
 
 pub fn configure(secret_key: view String) -> Config {
@@ -123,16 +154,26 @@ pub fn configure(secret_key: view String) -> Config {
     secure_cookies: false,
     csrf: false,
     max_body: 1048576,
+    log_level: String.from("info"),
+    access_log: false,
   }
 }
 
-struct Settings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int> }
+struct Settings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool> }
 
 derive FromConfig for Settings
 
 fn apply(c: mut Config, found: view Settings) -> Result<Bool, String> {
   if found.session_lifetime.unwrap_or(c.session_lifetime_s) <= 0 { return Err("session_lifetime must be positive") }
   if found.max_body.unwrap_or(c.max_body) <= 0 { return Err("max_body must be positive") }
+  match found.log_level {
+    Some(value) => {
+      if !valid_level(value) { return Err("log_level is debug, info, warn or error") }
+      c.log_level = value.clone()
+    }
+    None => {}
+  }
+  match found.access_log { Some(value) => { c.access_log = value } None => {} }
   match found.secret_key { Some(value) => { c.secret_key = value.clone() } None => {} }
   match found.static_folder { Some(value) => { c.static_folder = value.clone() } None => {} }
   match found.template_folder { Some(value) => { c.template_folder = value.clone() } None => {} }
@@ -222,6 +263,9 @@ pub struct App<S> {
   after: List<fn(view S, mut Context, mut Response)>,
   teardown: List<fn(view S, view Context, view Response)>,
   exempt: List<String>,
+  signal_names: List<String>,
+  receivers: List<fn(view S, view Context, view Event)>,
+  log_sinks: List<fn(view S, view LogRecord)>,
   /// blueprint names and their own hooks
   scopes: List<String>,
   scoped: List<fn(view S, mut Context) -> Result<Option<Response>, Abort>>,
@@ -276,6 +320,9 @@ fn new_app<S>() -> App<S> {
     after: List<fn(view S, mut Context, mut Response)>.new(),
     teardown: List<fn(view S, view Context, view Response)>.new(),
     exempt: List<String>.new(),
+    signal_names: List<String>.new(),
+    receivers: List<fn(view S, view Context, view Event)>.new(),
+    log_sinks: List<fn(view S, view LogRecord)>.new(),
     scopes: List<String>.new(),
     scoped: List<fn(view S, mut Context) -> Result<Option<Response>, Abort>>.new(),
     error_codes: List<Int>.new(),
@@ -435,6 +482,18 @@ impl < S > App<S> {
     self.exempt.push(name.clone())
   }
 
+  /// Call `receiver` when the signal `name` is sent. `request_started` is delivered before the hooks; the
+  /// others at the end of the request, in the order they were sent.
+  fn connect(mut self, name: view String, receiver: fn(view S, view Context, view Event)) {
+    self.signal_names.push(name.clone())
+    self.receivers.push(move receiver)
+  }
+
+  /// Take the log records instead of writing them to standard error; delivered at the end of each request.
+  fn log_sink(mut self, sink: fn(view S, view LogRecord)) {
+    self.log_sinks.push(move sink)
+  }
+
   /// The page of an error status.
   fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
     self.error_codes.push(code)
@@ -470,6 +529,11 @@ pub struct Context {
   secure_cookies: Bool,
   /// Set-Cookie lines to add to the answer
   cookies: List<String>,
+  events: List<Event>,
+  records: List<LogRecord>,
+  log_level: String,
+  /// whether the application takes the records itself
+  sinks: Bool,
   /// what the context processors added
   shared_data: List<json.Member>,
   /// (directory, name, download name) of the file that replaces the answer
@@ -588,6 +652,33 @@ impl Context {
     }
   }
 
+  // ── signals and logging ──
+
+  /// Send a signal to the receivers connected to `name`.
+  fn emit(mut self, name: view String, detail: view String) {
+    self.events.push(Event { name: name.clone(), detail: detail.clone() })
+  }
+
+  /// Log at `level` (debug, info, warn or error), if the configured level lets it through.
+  fn log_at(mut self, level: view String, message: view String) {
+    if level_rank(level) < level_rank(self.log_level) { return }
+    if self.sinks {
+      self.records.push(LogRecord { level: level.clone(), message: message.clone(), method: self.method.clone(), path: self.path.clone(), endpoint: self.endpoint.clone() })
+      return
+    }
+    // a line break would let the text forge another entry
+    let line = "{self.method} {self.path}: {message}".replace("\r", " ").replace("\n", " ")
+    if level.eq("debug") { log.debug(line) } else if level.eq("info") { log.info(line) } else if level.eq("warn") { log.warn(line) } else { log.error(line) }
+  }
+
+  fn debug(mut self, message: view String) { self.log_at("debug", message) }
+
+  fn info(mut self, message: view String) { self.log_at("info", message) }
+
+  fn warn(mut self, message: view String) { self.log_at("warn", message) }
+
+  fn error(mut self, message: view String) { self.log_at("error", message) }
+
   // ── files ──
 
   /// Answer with the file `name` under `directory`, as `send_from_directory`: `..`, hidden names and symbolic
@@ -674,6 +765,7 @@ impl Context {
 
   /// `flash` with a category, such as "error"; templates see both in `flashes`.
   fn flash_as(mut self, category: view String, message: view String) {
+    self.emit(String.from(MESSAGE_FLASHED), message)
     var list = self.pending()
     var entry = json.record()
     entry.put_str("category", category)
@@ -764,7 +856,10 @@ impl Context {
     members.push(json.member("flashes", json.Value.Arr(move flashes)))
     self.session_pop(String.from(FLASHES))
     match template.render(self.templates.get(), name, json.object(move members), self.links) {
-      Ok(page) => { return Ok(html(page)) }
+      Ok(page) => {
+        self.emit(String.from(TEMPLATE_RENDERED), name)
+        return Ok(html(page))
+      }
       Err(problem) => { return Err(abort_with(500, "template {name}: {problem}")) }
     }
   }
@@ -913,6 +1008,10 @@ impl < S: Application > Server<S> {
       secret: self.cfg.secret_key.clone(),
       secure_cookies: self.cfg.secure_cookies,
       cookies: List<String>.new(),
+      events: List<Event>.new(),
+      records: List<LogRecord>.new(),
+      log_level: self.cfg.log_level.clone(),
+      sinks: false,
       shared_data: List<json.Member>.new(),
       file: None,
     })
@@ -921,6 +1020,8 @@ impl < S: Application > Server<S> {
   // the page of an error: the application's handler for the status, or the plain one
   fn failed(view self, app: view App<S>, c: mut Context, a: view Abort) -> Response {
     if !a.location.is_empty() { return redirect(a.location) }
+    c.emit(String.from(REQUEST_FAILED), "{a.status}")
+    if a.status >= 500 { c.error("{a.status} {a.message}") }
     for i in 0..app.error_codes.len() {
       if app.error_codes.at(i) == a.status {
         match app.error_views.at(i)(self.app, c, a) {
@@ -977,6 +1078,12 @@ impl < S: Application > server.Handler for Server<S> {
       Ok(found) => { move found }
       Err(problem) => { return error_page(problem) }
     }
+    c.sinks = !app.log_sinks.is_empty()
+    let started = time.monotonic_ns()
+    let begin = Event { name: String.from(REQUEST_STARTED), detail: String.new() }
+    for i in 0..app.receivers.len() {
+      if app.signal_names.at(i).eq(begin.name) { app.receivers.at(i)(self.app, c, begin) }
+    }
     var answer = server.empty(200)
     match app.router.route(req) {
       Found(found) => {
@@ -1030,6 +1137,18 @@ impl < S: Application > server.Handler for Server<S> {
       }
     }
     for i in 0..c.cookies.len() { server.add_header(answer, "Set-Cookie", c.cookies.at(i)) }
+    if self.cfg.access_log { c.info("{answer.status} {(time.monotonic_ns() - started) / 1000000}ms") }
+    c.emit(String.from(REQUEST_FINISHED), "{answer.status}")
+    for e in 0..c.events.len() {
+      let event = c.events.at(e)
+      if event.name.eq(String.from(REQUEST_STARTED)) { continue }
+      for i in 0..app.receivers.len() {
+        if app.signal_names.at(i).eq(event.name) { app.receivers.at(i)(self.app, c, event) }
+      }
+    }
+    for r in 0..c.records.len() {
+      for i in 0..app.log_sinks.len() { app.log_sinks.at(i)(self.app, c.records.at(r)) }
+    }
     for i in 0..app.teardown.len() { app.teardown.at(i)(self.app, c, answer) }
     return move answer
   }

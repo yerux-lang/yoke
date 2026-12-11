@@ -1,0 +1,66 @@
+import yoke
+import testing
+
+struct Site { seen: Shared<Locked<List<String>>> }
+
+fn note(self: view Site, line: view String) {
+  let kept = line.clone()
+  self.seen.get().with(|seen| {
+    seen.push(kept.clone())
+    return 0
+  })
+}
+
+fn signal(self: view Site, c: view yoke.Context, event: view yoke.Event) { note(self, "{event.name}:{event.detail}") }
+
+fn record(self: view Site, entry: view yoke.LogRecord) { note(self, "{entry.level} {entry.endpoint} {entry.message}") }
+
+fn page(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.debug("not shown")
+  c.warn("careful")
+  c.flash("hi")
+  c.emit("order_placed", "7")
+  return Ok(yoke.text("ok"))
+}
+
+fn broken(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.abort_with(500, "boom"))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/", "page", page)
+    app.get("/broken", "broken", broken)
+    app.connect("request_started", signal)
+    app.connect("order_placed", signal)
+    app.connect(yoke.MESSAGE_FLASHED, signal)
+    app.connect(yoke.REQUEST_FAILED, signal)
+    app.connect(yoke.REQUEST_FINISHED, signal)
+    app.log_sink(record)
+  }
+}
+
+fn drain(seen: view Shared<Locked<List<String>>>) -> String {
+  let lines = seen.get().with(|list| {
+    let out = list.clone()
+    list.clear()
+    return move out
+  })
+  return lines.join("|")
+}
+
+test "signals arrive in order and logs reach the sink at their level" {
+  let seen = Shared.new(Locked.new(List<String>.new()))
+  var c = testing.client(Site { seen: seen.clone() }, yoke.configure("a test secret at least thirty-two bytes long"))
+  assert(c.get("/").status == 200)
+  let first = drain(seen)
+  assert(first.eq("request_started:|message_flashed:hi|order_placed:7|request_finished:200|warn page careful"))
+  assert(c.get("/broken").status == 500)
+  let second = drain(seen)
+  assert(second.eq("request_started:|request_failed:500|request_finished:500|error broken 500 boom"))
+}
+
+test "the log level is read from the configuration" {
+  var cfg = yoke.configure("a test secret at least thirty-two bytes long")
+  assert(cfg.log_level.eq("info") && !cfg.access_log)
+}

@@ -27,6 +27,8 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 | `@app.route("/x", methods=[..])` | `app.route("GET,POST", "/x", "name", view)` in `setup`, or `app.get` / `app.post` |
 | `<int:id>`, `<path:p>` | the same; `c.view_int("id")`, `c.view_arg("p")` |
 | `MethodView`, `as_view` | implement `yoke.View`; `app.add_view("GET,POST", "/x", "name", value)` |
+| `signals`, `connect` | `app.connect(yoke.REQUEST_FINISHED, receiver)`, `c.emit(name, detail)` |
+| `app.logger` | `c.info(msg)` and the like; `app.log_sink(fn)`; `cfg.log_level`, `cfg.access_log` |
 | `Blueprint`, `url_prefix` | `app.register_blueprint("/auth", "auth", auth.register_routes)` |
 | `request.args` / `form` / `files` / `get_json()` | `c.arg(n)` / `c.form(n)` / `c.files` / `c.json_body()?` |
 | `request.headers` / `cookies` | `c.header(n)` / `c.cookie(n)` |
@@ -99,7 +101,7 @@ Run `bash check.sh` from the package root for all of them.
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
 | Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |
 | Command line | `run`, `routes`, custom commands | `shell`, `.env` files, reloader, debugger |
-| Extending | blueprints | signals, logging, extension protocol |
+| Extending | blueprints, signals, logging | extension protocol |
 | Testing | client with cookies and headers | session transactions, CLI runner |
 | Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API) | JavaScript fetch, background tasks |
 | Docs | this README, example READMEs | tutorial, deployment and pattern guides |

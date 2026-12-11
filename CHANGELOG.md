@@ -3,6 +3,9 @@
 ## 0.4.0
 
 - Class-based views: `yoke.View` with `before`, `get`, `post`, `put`, `patch` and `delete`; `app.add_view`.
+- Signals: `app.connect`, `c.emit` and the request, template and flash signals.
+- Logging: `c.debug`, `info`, `warn`, `error`, `app.log_sink`, `cfg.log_level`, `cfg.access_log`
+  (`YOKE_LOG_LEVEL`, `YOKE_ACCESS_LOG`); 500 answers are logged.
 
 ## 0.3.0
 
