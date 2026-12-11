@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+- Mark responses carrying session state or cookies as non-cacheable even with CSRF disabled.
+- Apply the original cookie policy to deletion, validate cookie names, reject malformed redirect locations,
+  and add `local_redirect` for untrusted return targets.
+
 ## 0.7.0
 
 - Official extensions, each a package under `extensions/`: `yoke_login`, `yoke_wtf`, `yoke_cors`,

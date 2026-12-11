@@ -1,0 +1,28 @@
+# Security policy
+
+## Reporting
+
+Report suspected vulnerabilities privately using GitHub Security Advisories.
+If private reporting is unavailable, contact a maintainer privately before publishing
+details. Include the version, affected surface, expected security boundary, and
+impact. Keep live credentials and user data out of the report.
+[Report a vulnerability](https://github.com/yerux-lang/yoke/security/advisories/new)
+
+## Threat model
+
+Remote clients can send arbitrary HTTP input and control their browser state.
+Application code, deployment configuration and the TLS proxy are trusted. The
+application owns its business authorization and any access to shared storage.
+
+- Templates escape interpolated HTML by default. Treat template source, `|safe`, and HTML passed to
+  response constructors as trusted code. Use `local_redirect` for return paths supplied by clients.
+- Enable CSRF for browser forms that use cookies. Exemptions are for endpoints whose authorization
+  is independent of cookies. Signed sessions protect integrity, not confidentiality. Clearing or
+  reissuing a signed cookie cannot revoke a previously copied value. Use a server-side session store
+  for revocation requirements. The login extension rolls the CSRF token at identity changes.
+- Use a unique random secret of at least 32 bytes and enable `secure_cookies` behind HTTPS.
+  Session cookies use HttpOnly and SameSite=Lax. Enforce JWT issuer and audience in authorization code.
+- Keep public static roots read-only to untrusted users and separate from uploaded content.
+  `save_upload` is intended for a private directory and requires a size limit.
+- Request parsing, headers on the wire, and socket deadlines use `std.http.server`. Set a body
+  limit appropriate to the site and enforce concurrency and connection limits at the edge. Disable proxy caching for personalized streams.

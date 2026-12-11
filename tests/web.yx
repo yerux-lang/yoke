@@ -42,6 +42,7 @@ fn open_part(app: mut yoke.App<Site>) { app.get("/", "home", page) }
 impl yoke.Application for Site {
   fn setup(view self, app: mut yoke.App<Site>) {
     app.get("/bake", "bake", bake)
+    app.get("/expire", "expire", expire)
     app.get("/who", "who", who)
     app.get("/other", "other", other)
     app.get("/bad", "bad", bad)
@@ -111,4 +112,39 @@ test "json answers, aborts with a body and redirect codes" {
   assert(moved.status == 308 && testing.header(moved, "Location").eq("/there"))
   assert(c.get("/4").status == 500)
   assert(testing.header(c.get("/5"), "Content-Type").eq("text/csv"))
+}
+
+fn expire(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.delete_cookie("not a cookie name")
+  c.delete_cookie("theme")
+  return Ok(yoke.text("ok"))
+}
+
+test "HTTPS cookie deletion keeps the original cookie policy" {
+  var cfg = yoke.configure("a test secret at least thirty-two bytes long")
+  cfg.secure_cookies = true
+  var c = testing.client(Site {}, move cfg)
+  let answer = c.get("/expire")
+  var count = 0
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Set-Cookie") { count = count + 1 }
+  }
+  assert(count == 1)
+  assert(testing.header(answer, "Set-Cookie").eq("theme=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"))
+  assert(testing.header(answer, "Cache-Control").eq("no-store"))
+}
+
+test "a return target must be local and all redirects must have a single-line location" {
+  assert(yoke.local_redirect("/next?q=hello%20world").status == 302)
+  assert(yoke.local_redirect("https://example.com").status == 400)
+  let bad = yoke.redirect("/line\nend")
+  assert(bad.status == 400)
+  assert(testing.header(bad, "Location").is_empty())
+}
+
+test "the wire response keeps line breaks inside a single header field" {
+  var answer = yoke.text("sample")
+  yoke.header(answer, "X-Note", "one\r\ntwo")
+  let wire = server.render(answer, false, true)
+  assert(wire.contains("\r\nX-Note: one  two\r\n"))
 }

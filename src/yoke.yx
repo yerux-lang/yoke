@@ -94,9 +94,26 @@ pub fn status(code: Int, answer: Response) -> Response {
 
 pub fn header(answer: mut Response, name: view String, value: view String) { server.add_header(answer, name, value) }
 
-/// `302 Found` to `location`.
+// Check before HTTP rendering, which substitutes spaces for newlines.
+fn valid_location(location: view String) -> Bool {
+  if location.is_empty() { return false }
+  for i in 0..location.len() {
+    let b = location.byte(i)
+    if b <= 32 || b == 127 || b == 92 { return false }
+  }
+  return true
+}
+
+/// Redirect an untrusted return target only to a path on this origin.
+pub fn local_redirect(location: view String) -> Response {
+  if !location.starts_with("/") || location.starts_with("//") { return server.text(400, "invalid redirect location") }
+  return redirect(location)
+}
+
+/// `302 Found` to an application-selected location. Use `local_redirect` for user input.
 pub fn redirect(location: view String) -> Response {
   var answer = server.empty(302)
+  if !valid_location(location) { return server.text(400, "invalid redirect location") }
   server.add_header(answer, "Location", location)
   return move answer
 }
@@ -107,6 +124,7 @@ pub fn redirect_with(location: view String, code: Int) -> Response {
   if code != 301 && code != 302 && code != 303 && code != 307 && code != 308 {
     return server.text(500, "{code} is not a redirect code")
   }
+  if !valid_location(location) { return server.text(400, "invalid redirect location") }
   var answer = server.empty(code)
   server.add_header(answer, "Location", location)
   return move answer
@@ -743,7 +761,7 @@ impl Context {
   }
 
   fn delete_cookie(mut self, name: view String) {
-    self.cookies.push("{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+    if cookie_token(name, false) { self.cookies.push(expired_cookie(name, self.secure_cookies)) }
   }
 
   /// Whether the request says its body is JSON (`application/json` or `+json`).
@@ -1069,9 +1087,16 @@ fn cookie_token(text: view String, value: Bool) -> Bool {
   for i in 0..text.len() {
     let b = text.byte(i)
     if b <= 32 || b >= 127 || b == 34 || b == 44 || b == 59 || b == 92 { return false }
-    if !value && b == 61 { return false }
+    if !value {
+      if b == 40 || b == 41 || (b >= 58 && b <= 64) || b == 47 || b == 91 || b == 93 || b == 123 || b == 125 { return false }
+    }
   }
   return true
+}
+
+fn expired_cookie(name: view String, secure: Bool) -> String {
+  let suffix = if secure { "; Secure" } else { "" }
+  return "{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{suffix}"
 }
 
 fn cookie_signature(secret: view String, name: view String, payload: view String) -> String {
@@ -1118,7 +1143,7 @@ fn read_session(req: view server.Request, cfg: view Config) -> Map<String, Strin
 
 fn write_session(answer: mut Response, cfg: view Config, values: view Map<String, String>) -> Bool {
   if values.len() == 0 {
-    let gone = "{cfg.session_cookie}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+    let gone = expired_cookie(cfg.session_cookie, cfg.secure_cookies)
     server.add_header(answer, "Set-Cookie", gone)
     return true
   }
@@ -1150,6 +1175,7 @@ pub struct Server<S> {
 
 pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String> {
   if cfg.secret_key.len() < 32 { return Err("the secret key needs 32 bytes or more") }
+  if cfg.session_cookie.len() > 256 || !cookie_token(cfg.session_cookie, false) { return Err("invalid session cookie name") }
   var templates = template.templates()
   for i in 0..cfg.templates.names.len() { templates.add(cfg.templates.names.at(i), cfg.templates.sources.at(i)) }
   if !cfg.template_folder.is_empty() { load_folder(templates, cfg.template_folder, "")? }
@@ -1405,7 +1431,9 @@ impl < S: Application > server.Handler for Server<S> {
       app.after.at(after.at(k))(self.app, c, answer)
       k = k - 1
     }
-    if self.cfg.csrf { server.add_header(answer, "Cache-Control", "no-store") }
+    if self.cfg.csrf || c.session_changed || c.session.len() > 0 || c.cookies.len() > 0 {
+      server.add_header(answer, "Cache-Control", "no-store")
+    }
     if c.session_changed {
       if !write_session(answer, self.cfg, c.session) {
         return error_page(abort_with(500, "the session does not fit in a cookie"))

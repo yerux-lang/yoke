@@ -181,3 +181,5 @@ of this one. [examples/members](examples/members) uses all five.
 | Testing | client with cookies and headers, session transactions | CLI runner |
 | Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions) | JavaScript fetch, background tasks |
 | Docs | this README, example READMEs | tutorial, deployment and pattern guides |
+
+See the [security policy](SECURITY.md) for deployment assumptions and private reporting.
