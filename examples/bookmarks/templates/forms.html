@@ -1,0 +1,2 @@
+{% macro csrf(token) %}<input type="hidden" name="csrf_token" value="{{ token }}">{% endmacro %}
+{% macro button(action, label, token) %}<form method="post" action="{{ action }}">{{ csrf(token) }}<button>{{ label }}</button></form>{% endmacro %}

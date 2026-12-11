@@ -11,6 +11,8 @@ pub struct Bookmarks {
   entries: Shared<Locked<List<Entry>>>,
   /// requests served, counted at teardown
   served: Shared<Atomic<Int>>,
+  /// addresses saved, counted by a signal
+  saved: Shared<Atomic<Int>>,
   api_token: String,
 }
 
@@ -18,7 +20,55 @@ pub fn bookmarks(api_token: view String) -> Bookmarks {
   return Bookmarks {
     entries: Shared.new(Locked.new(List<Entry>.new())),
     served: Shared.new(Atomic<Int>.new(0)),
+    saved: Shared.new(Atomic<Int>.new(0)),
     api_token: api_token.clone(),
+  }
+}
+
+const BOOKMARK_SAVED: Text = "bookmark_saved"
+
+fn on_saved(self: view Bookmarks, c: view yoke.Context, event: view yoke.Event) {
+  let _ = self.saved.get().add(1)
+}
+
+/// One bookmark by position, as a class: `GET` shows it and `DELETE` removes it with the API token.
+pub struct Item { entries: Shared<Locked<List<Entry>>>, api_token: String }
+
+impl yoke.View for Item {
+  fn before(view self, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+    if c.method.eq("GET") || c.method.eq("HEAD") { return Ok(None) }
+    let sent = c.header("authorization").unwrap_or(String.new())
+    if self.api_token.is_empty() || !sent.eq("Bearer {self.api_token}") { return Err(yoke.abort(401)) }
+    return Ok(None)
+  }
+
+  fn get(view self, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+    let at = c.view_int("id")
+    let found = self.entries.get().with(|entries| {
+      if at < 0 || at >= entries.len() { return Option<Entry>.None }
+      return Some(entries.at(at).clone())
+    })
+    match found {
+      Some(entry) => {
+        var item = json.record()
+        item.put_str("url", entry.url)
+        item.put_str("owner", entry.owner)
+        return Ok(yoke.json_response(item.value()))
+      }
+      None => { return Err(yoke.abort(404)) }
+    }
+  }
+
+  fn delete(view self, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+    let at = c.view_int("id")
+    let removed = self.entries.get().with(|entries| {
+      if at < 0 || at >= entries.len() { return false }
+      let _ = entries.remove(at)
+      return true
+    })
+    if !removed { return Err(yoke.abort(404)) }
+    c.info("bookmark {at} removed")
+    return Ok(yoke.status(204, yoke.text("")))
   }
 }
 
@@ -78,6 +128,7 @@ fn add(self: view Bookmarks, c: mut yoke.Context) -> Result<yoke.Response, yoke.
   let user = signed_in(c)?
   let url = c.form("url")
   if add_entry(self, url, user) {
+    c.emit(BOOKMARK_SAVED, url)
     c.flash("Saved.")
   } else {
     c.flash_as("error", "Only http and https addresses.")
@@ -96,6 +147,7 @@ fn api_add(self: view Bookmarks, c: mut yoke.Context) -> Result<yoke.Response, y
     None => { return Err(yoke.abort_with(422, "send a url")) }
   }
   if !add_entry(self, url, "api") { return Err(yoke.abort_with(422, "only http and https addresses")) }
+  c.emit(BOOKMARK_SAVED, url)
   return Ok(yoke.status(201, yoke.json_response(listed(self))))
 }
 
@@ -135,7 +187,10 @@ impl yoke.Application for Bookmarks {
     app.post("/logout", "logout", logout)
     app.post("/add", "add", add)
     app.register_blueprint("/api", "api", api)
+    app.add_view("GET,DELETE", "/api/bookmarks/<int:id>", "item", Item { entries: self.entries.clone(), api_token: self.api_token.clone() })
     app.csrf_exempt("api")
+    app.csrf_exempt("item")
+    app.connect(BOOKMARK_SAVED, on_saved)
     app.errorhandler(401, problem)
     app.errorhandler(404, problem)
     app.errorhandler(422, problem)

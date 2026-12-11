@@ -1,18 +1,20 @@
 <!doctype html>
+{% import 'forms.html' as forms %}
 <meta charset="utf-8">
 <title>Bookmarks</title>
 {% for f in flashes %}<p class="{{ f.category }}">{{ f.message }}</p>{% endfor %}
 {% if session.user %}
 <p>{{ session.user }}</p>
-<form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Sign out</button></form>
+{% set out = url_for('logout') %}
+{{ forms.button(out, 'Sign out', csrf_token) }}
 <form method="post" action="{{ url_for('add') }}">
-<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{{ forms.csrf(csrf_token) }}
 <input name="url" placeholder="https://" required>
 <button>Save</button>
 </form>
 {% else %}
 <form method="post" action="{{ url_for('login') }}">
-<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{{ forms.csrf(csrf_token) }}
 <input name="user" required>
 <button>Sign in</button>
 </form>

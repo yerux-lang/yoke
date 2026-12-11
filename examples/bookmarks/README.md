@@ -1,7 +1,8 @@
 # Bookmarks
 
 An HTML site and a JSON API in one application: sessions, flashed messages, CSRF on the forms and a bearer
-token on the API, error handlers, request and teardown hooks, commands and settings per environment.
+token on the API, a class-based view, template macros, a signal, logging, error handlers, request and teardown
+hooks, commands and settings per environment.
 
 ```sh
 yerux test src tests
