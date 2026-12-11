@@ -26,6 +26,7 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 |---|---|
 | `@app.route("/x", methods=[..])` | `app.route("GET,POST", "/x", "name", view)` in `setup`, or `app.get` / `app.post` |
 | `<int:id>`, `<path:p>` | the same; `c.view_int("id")`, `c.view_arg("p")` |
+| `MethodView`, `as_view` | implement `yoke.View`; `app.add_view("GET,POST", "/x", "name", value)` |
 | `Blueprint`, `url_prefix` | `app.register_blueprint("/auth", "auth", auth.register_routes)` |
 | `request.args` / `form` / `files` / `get_json()` | `c.arg(n)` / `c.form(n)` / `c.files` / `c.json_body()?` |
 | `request.headers` / `cookies` | `c.header(n)` / `c.cookie(n)` |
@@ -92,7 +93,7 @@ Run `bash check.sh` from the package root for all of them.
 | Area | Covered | Pending |
 |---|---|---|
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters, blueprints, `OPTIONS` | strict slashes, host and subdomain rules, custom converters, `url_defaults`, `url_value_preprocessor`, `_external` and `_anchor` URLs |
-| Views | functions, error handlers, before/after/teardown hooks | class-based `View` / `MethodView`, `after_this_request`, streaming |
+| Views | functions, view classes, error handlers, before/after/teardown hooks | `after_this_request`, streaming |
 | Request and response | args, form, files, JSON, headers, cookies, downloads | `make_response`, remote address, host, trusted hosts, proxy headers |
 | Templates | inheritance, include, filters, context processors | macros, arithmetic, custom filters and globals, `render_template_string` |
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |

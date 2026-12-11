@@ -1,0 +1,42 @@
+import yoke
+import testing
+import std.json
+
+struct Counter { hits: Shared<Atomic<Int>>, secret: String }
+
+impl yoke.View for Counter {
+  fn before(view self, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+    if c.header("x-key").unwrap_or(String.new()).eq(self.secret) { return Ok(None) }
+    return Err(yoke.abort(401))
+  }
+
+  fn get(view self, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+    return Ok(yoke.text("{c.view_int("id")}: {self.hits.get().load()}"))
+  }
+
+  fn post(view self, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+    let _ = self.hits.get().add(1)
+    return Ok(yoke.status(201, yoke.text("counted")))
+  }
+}
+
+struct Site { hits: Shared<Atomic<Int>> }
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.add_view("GET,POST,DELETE", "/counter/<int:id>", "counter", Counter { hits: self.hits.clone(), secret: String.from("k") })
+  }
+}
+
+test "a view class answers the methods it overrides and runs its own check first" {
+  var c = testing.client(Site { hits: Shared.new(Atomic<Int>.new(0)) }, yoke.configure("a test secret at least thirty-two bytes long"))
+  let refused = c.get("/counter/4")
+  assert(refused.status == 401)
+  var key = List<(String, String)>.new()
+  key.push((String.from("X-Key"), String.from("k")))
+  assert(c.request_with("POST", "/counter/4", key, "", "").status == 201)
+  let shown = c.request_with("GET", "/counter/4", key, "", "")
+  assert(shown.body.eq("4: 1"))
+  assert(c.request_with("DELETE", "/counter/4", key, "", "").status == 405)
+  assert(c.request_with("PUT", "/counter/4", key, "", "").status == 405)
+}

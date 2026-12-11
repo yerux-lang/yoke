@@ -6,7 +6,7 @@ dependencies = ["yoke"]
 
 [[package]]
 name = "yoke"
-version = "0.3.0"
+version = "0.4.0"
 kind = "path"
 source = "../.."
 dependencies = []

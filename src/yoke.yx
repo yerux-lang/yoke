@@ -232,6 +232,32 @@ pub struct App<S> {
   name: String,
 }
 
+/// A view as a type, as Flask's `MethodView`: override the methods it answers. The value carries what the view
+/// needs, so register it from `setup` with `app.add_view`.
+pub trait View {
+  /// Runs before any method; `Some(answer)` answers instead of it.
+  fn before(view self, c: mut Context) -> Result<Option<Response>, Abort> { return Ok(None) }
+  fn get(view self, c: mut Context) -> Result<Response, Abort> { return Err(abort(405)) }
+  fn post(view self, c: mut Context) -> Result<Response, Abort> { return Err(abort(405)) }
+  fn put(view self, c: mut Context) -> Result<Response, Abort> { return Err(abort(405)) }
+  fn patch(view self, c: mut Context) -> Result<Response, Abort> { return Err(abort(405)) }
+  fn delete(view self, c: mut Context) -> Result<Response, Abort> { return Err(abort(405)) }
+}
+
+fn serve_view<V: View>(item: view V, c: mut Context) -> Result<Response, Abort> {
+  match item.before(c)? {
+    Some(answer) => { return Ok(move answer) }
+    None => {}
+  }
+  let method = c.method.clone()
+  if method.eq("GET") || method.eq("HEAD") { return item.get(c) }
+  if method.eq("POST") { return item.post(c) }
+  if method.eq("PUT") { return item.put(c) }
+  if method.eq("PATCH") { return item.patch(c) }
+  if method.eq("DELETE") { return item.delete(c) }
+  return Err(abort(405))
+}
+
 /// An application names its routes and hooks here.
 pub trait Application {
   fn setup(view self, app: mut App<Self>)
@@ -361,6 +387,12 @@ impl < S > App<S> {
   /// given to `render` wins over it.
   fn context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>)) {
     self.processors.push(move processor)
+  }
+
+  /// A class-based view for `methods` such as "GET,PUT,DELETE".
+  fn add_view<V: View>(mut self, methods: Text, rule: Text, endpoint: Text, item: V) {
+    let kept = Shared.new(move item)
+    self.route(methods, rule, endpoint, move |state, c| serve_view(kept.get(), c))
   }
 
   /// The routes `register` adds, under `url_prefix` and with endpoints `name.endpoint`.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- Class-based views: `yoke.View` with `before`, `get`, `post`, `put`, `patch` and `delete`; `app.add_view`.
+
 ## 0.3.0
 
 - `app.put`, `app.patch`, `app.delete`; `OPTIONS` is answered with `204` and `Allow`.
