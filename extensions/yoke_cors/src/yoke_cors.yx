@@ -1,0 +1,68 @@
+// Cross-origin requests, as Flask-CORS: which other sites' pages may call this application from a browser.
+import yoke
+import std.json
+
+pub struct Options {
+  /// exact origins such as "https://app.example.org"; the single entry "*" allows every origin
+  origins: List<String>,
+  methods: String,
+  /// request headers a page may send
+  headers: String,
+  /// response headers a page may read besides the basic ones, "" for none
+  expose: String,
+  /// let the browser send cookies; refused together with "*"
+  credentials: Bool,
+  /// how long a browser may reuse a preflight answer, in seconds
+  max_age: Int,
+  /// only paths that start with this
+  prefix: String,
+}
+
+derive Clone for Options
+
+pub fn options(origins: view [Text]) -> Options {
+  var list = List<String>.new()
+  for i in 0..origins.len() { list.push(String.from(origins.at(i))) }
+  return Options {
+    origins: move list, methods: String.from("GET, HEAD, POST, PUT, PATCH, DELETE"),
+    headers: String.from("Content-Type, Authorization, X-CSRF-Token"), expose: String.new(), credentials: false,
+    max_age: 600, prefix: String.from("/"),
+  }
+}
+
+// the value of Access-Control-Allow-Origin for this request, "" when it gets none
+fn allowed(options: view Options, origin: view String) -> String {
+  if origin.is_empty() { return String.new() }
+  for i in 0..options.origins.len() {
+    if options.origins.at(i).eq("*") {
+      if options.credentials { return String.new() }
+      return String.from("*")
+    }
+    if options.origins.at(i).eq(origin) { return origin.clone() }
+  }
+  return String.new()
+}
+
+fn answer(options: view Options, c: view yoke.Context, response: mut yoke.Response) {
+  if !c.path.starts_with(options.prefix) { return }
+  let origin = c.header("origin").unwrap_or(String.new())
+  let value = allowed(options, origin)
+  // a cache must not give one origin's answer to another
+  yoke.header(response, "Vary", "Origin")
+  if value.is_empty() { return }
+  yoke.header(response, "Access-Control-Allow-Origin", value)
+  if options.credentials { yoke.header(response, "Access-Control-Allow-Credentials", "true") }
+  if c.method.eq("OPTIONS") && c.header("access-control-request-method").is_some() {
+    yoke.header(response, "Access-Control-Allow-Methods", options.methods)
+    yoke.header(response, "Access-Control-Allow-Headers", options.headers)
+    yoke.header(response, "Access-Control-Max-Age", "{options.max_age}")
+  } else if !options.expose.is_empty() {
+    yoke.header(response, "Access-Control-Expose-Headers", options.expose)
+  }
+}
+
+/// Call from `setup`. It covers views, errors and preflights; streamed answers cannot carry these headers.
+pub fn init<S>(app: mut yoke.App<S>, options: Options) {
+  let kept = Shared.new(move options)
+  app.after_request(move |state, c, response| answer(kept.get(), c, response))
+}

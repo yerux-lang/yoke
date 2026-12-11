@@ -1,0 +1,70 @@
+import yoke
+import yoke.testing
+import yoke_login
+import std.json
+
+struct Site { gone: Shared<Atomic<Bool>> }
+
+fn load(self: view Site, id: view String) -> Option<json.Value> {
+  if self.gone.get().load() || !id.eq("ada") { return None }
+  return Some(json.Value.Str(String.from("Ada Lovelace")))
+}
+
+fn sign_in(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let _ = yoke_login.login_user(c, "ada", c.arg("remember").is_some())?
+  return Ok(yoke.redirect(yoke_login.next_url(c, "/me")))
+}
+
+fn sign_out(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  yoke_login.logout_user(c)
+  return Ok(yoke.text("bye"))
+}
+
+fn me(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(yoke_login.required(c)?))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    yoke_login.init(app, load)
+    app.get("/login", "login", sign_in)
+    app.get("/logout", "logout", sign_out)
+    app.get("/api/me", "api_me", me)
+    app.register_blueprint("/me", "me", |mine| {
+      yoke_login.guard(mine, "login")
+      mine.get("", "page", me)
+    })
+  }
+}
+
+fn site(gone: view Shared<Atomic<Bool>>) -> testing.Client<Site> {
+  return testing.client(Site { gone: gone.clone() }, yoke.configure("test only: thirty-two bytes at least"))
+}
+
+fn present() -> Shared<Atomic<Bool>> { return Shared.new(Atomic<Bool>.new(false)) }
+
+test "guarded views send visitors to sign in and back" {
+  let gone = present()
+  var client = site(gone)
+  let refused = client.get("/me")
+  assert(refused.status == 302)
+  assert(testing.header(refused, "Location").eq("/login?next=%2Fme"))
+  assert(client.get("/api/me").status == 401)
+  assert(testing.header(client.get("/login?next=%2Fme"), "Location").eq("/me"))
+  assert(client.get("/me").body.eq("ada"))
+  assert(client.get("/logout").body.eq("bye"))
+  assert(client.get("/me").status == 302)
+  assert(testing.header(client.get("/login?next=%2F%2Fevil.example"), "Location").eq("/me"))
+}
+
+test "remember me outlives the session, and a removed user is signed out" {
+  let gone = present()
+  var client = site(gone)
+  let _ = client.get("/login?remember=1")
+  assert(client.cookie("remember_token").is_some())
+  client.session_transaction(|session| session.clear())
+  assert(client.get("/me").body.eq("ada"))
+  gone.get().store(true)
+  assert(client.get("/me").status == 302)
+  assert(client.cookie("remember_token").is_none())
+}

@@ -1,0 +1,103 @@
+// Who is signed in, as Flask-Login: the application says how to load a user by id, this keeps the id in the
+// session (and, if asked, in a longer-lived signed cookie) and guards the views that need one.
+import yoke
+import std.json
+
+const ID: Text = "_user_id"
+const COOKIE: Text = "remember_token"
+
+/// How long "remember me" lasts, in seconds.
+pub const REMEMBER_SECONDS: Int = 2592000
+
+fn forget(c: mut yoke.Context) {
+  c.session_pop(String.from(ID))
+  if c.cookie(String.from(COOKIE)).is_some() { c.delete_cookie(String.from(COOKIE)) }
+}
+
+// runs before every view: the id of the session or of the remember cookie, if the application still has the user
+fn restore<S>(state: view S, c: mut yoke.Context, loader: view Loader<S>) {
+  var id = c.session_get(String.from(ID)).unwrap_or(String.new())
+  var remembered = false
+  if id.is_empty() {
+    id = c.signed_cookie(String.from(COOKIE)).unwrap_or(String.new())
+    remembered = !id.is_empty()
+  }
+  if id.is_empty() { return }
+  match loader.load(state, id) {
+    Some(user) => {
+      c.set_g("current_user", user.clone())
+      c.set_g("_login_id", json.Value.Str(id.clone()))
+      if remembered { c.session_set(String.from(ID), id) }
+    }
+    None => { forget(c) }
+  }
+}
+
+struct Loader<S> { load: shared fn(view S, view String) -> Option<json.Value> }
+
+/// Call from `setup`, before the views that use it. `load` returns what templates see as `g.current_user`, or
+/// None for a user that no longer exists, which signs the visitor out.
+pub fn init<S>(app: mut yoke.App<S>, load: shared fn(view S, view String) -> Option<json.Value>) {
+  let kept = Shared.new(Loader<S> { load: move load })
+  app.before_request(move |state, c| {
+    restore(state, c, kept.get())
+    return Ok(None)
+  })
+}
+
+/// Sign `id` in, after its credentials were checked. With `remember`, the visitor stays signed in after closing
+/// the browser, for `REMEMBER_SECONDS`.
+pub fn login_user(c: mut yoke.Context, id: view String, remember: Bool) -> Result<Bool, yoke.Abort> {
+  // nothing from the visit before carries over, the form token included
+  c.session_pop(String.from("_csrf"))
+  c.session_set(String.from(ID), id)
+  c.set_g("_login_id", json.Value.Str(id.clone()))
+  if remember { let _ = c.set_signed_cookie(String.from(COOKIE), id, REMEMBER_SECONDS)? }
+  return Ok(true)
+}
+
+pub fn logout_user(c: mut yoke.Context) {
+  forget(c)
+  c.session_pop(String.from("_csrf"))
+  c.set_g("_login_id", json.Value.Str(String.new()))
+  c.set_g("current_user", json.Value.Null)
+}
+
+/// The id of the signed-in user, "" for an anonymous visitor.
+pub fn current_user_id(c: view yoke.Context) -> String {
+  match c.g(String.from("_login_id")) {
+    Some(value) => { return json.as_str(value).unwrap_or(String.new()) }
+    None => { return String.new() }
+  }
+}
+
+// the login page, with the way back
+fn to_login(c: view yoke.Context, login_endpoint: view String) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.redirect(c.url_with(login_endpoint, String.from("next"), c.path)?))
+}
+
+/// In a view: `let id = yoke_login.required(c)?`. An anonymous visitor gets a 401.
+pub fn required(c: view yoke.Context) -> Result<String, yoke.Abort> {
+  let id = current_user_id(c)
+  if id.is_empty() { return Err(yoke.abort(401)) }
+  return Ok(move id)
+}
+
+/// Inside a blueprint's `register`: its views are for signed-in users, others are sent to the view
+/// `login_endpoint` with `?next=`.
+pub fn guard<S>(app: mut yoke.App<S>, login_endpoint: Text) {
+  app.before_blueprint_request(move |state, c| {
+    if !current_user_id(c).is_empty() { return Ok(None) }
+    return Ok(Some(to_login(c, String.from(login_endpoint))?))
+  })
+}
+
+/// Where to go after signing in: `?next=` when it is a path of this site, else `fallback`.
+pub fn next_url(c: view yoke.Context, fallback: view String) -> String {
+  let wanted = c.arg(String.from("next")).unwrap_or(String.new())
+  if !wanted.starts_with("/") || wanted.starts_with("//") || wanted.contains("\\") { return fallback.clone() }
+  for i in 0..wanted.len() {
+    if wanted.byte(i) < 32 || wanted.byte(i) == 127 { return fallback.clone() }
+  }
+  return move wanted
+}

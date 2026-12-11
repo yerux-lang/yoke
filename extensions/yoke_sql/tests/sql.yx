@@ -1,0 +1,94 @@
+import yoke
+import yoke.testing
+import yoke_sql
+import yurt.db
+import std.json
+
+struct Site { data: yoke_sql.Db }
+
+fn plan() -> List<db.Migration> {
+  var note = List<db.Field>.new()
+  note.push(db.text("title").limit(20))
+  note.push(db.integer("rank").optional().ordered_index())
+  note.push(db.text("secret").optional())
+  var ops = List<db.Op>.new()
+  ops.push(db.Op.CreateModel(String.from("note"), move note))
+  var out = List<db.Migration>.new()
+  out.push(db.migration("0001", move ops))
+  return move out
+}
+
+fn list(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let query = self.data.query("note").order_by("-rank")
+  return Ok(yoke.jsonify(self.data.page_json(c, query, 2, ["secret"])?))
+}
+
+fn create(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let id = self.data.add("note", yoke_sql.form_values(c, ["title", "rank"]))?
+  return Ok(yoke.status(201, yoke.text("{id}")))
+}
+
+fn show(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let row = self.data.get_or_404("note", c.view_int("id"))?
+  return Ok(yoke.jsonify(yoke_sql.to_json(row, ["secret"])))
+}
+
+fn drop(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let _ = self.data.remove("note", c.view_int("id"))?
+  return Ok(yoke.status(204, yoke.text("")))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/notes", "list", list)
+    app.post("/notes", "create", create)
+    app.get("/notes/<int:id>", "show", show)
+    app.delete("/notes/<int:id>", "drop", drop)
+  }
+}
+
+fn form(title: Text, rank: Text) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push((String.from("title"), String.from(title)))
+  out.push((String.from("rank"), String.from(rank)))
+  out.push((String.from("secret"), String.from("injected")))
+  return move out
+}
+
+test "views read, write and page the database" {
+  let data = yoke_sql.from(db.test_database())
+  let _ = data.migrate(plan()).unwrap()
+  let engine = data.engine()
+  var client = testing.client(Site { data: move data }, yoke.configure("test only: thirty-two bytes at least"))
+  assert(client.post_form("/notes", form("one", "1")).status == 201)
+  assert(client.post_form("/notes", form("two", "2")).status == 201)
+  assert(client.post_form("/notes", form("three", "3")).status == 201)
+  assert(client.post_form("/notes", form("", "4")).status == 422)
+  // the column the view did not name stays empty
+  assert(engine.get("note", 1).unwrap().text("secret").eq(""))
+  let first = client.get("/notes")
+  let page = json.parse(first.body).unwrap()
+  assert(first.body.contains("three") && first.body.contains("two") && !first.body.contains("one"))
+  assert(!first.body.contains("secret"))
+  let next = json.get_str(page, "next").unwrap()
+  let second = client.get("/notes?cursor={next}")
+  assert(second.body.contains("one") && !second.body.contains("two"))
+  assert(client.get("/notes?cursor=zzz").status == 400)
+  assert(client.get("/notes/1").status == 200)
+  assert(client.get("/notes/9").status == 404)
+  assert(client.delete("/notes/1").status == 204)
+  assert(client.delete("/notes/1").status == 404)
+}
+
+test "a transaction is all or nothing" {
+  let data = yoke_sql.memory()
+  let _ = data.migrate(plan()).unwrap()
+  let outcome = data.transaction(|tx| {
+    var values = List<(String, String)>.new()
+    values.push((String.from("title"), String.from("half")))
+    assert(tx.insert("note", values).is_ok())
+    return Err("no")
+  })
+  assert(outcome.is_err())
+  assert(data.engine().count("note") == 0)
+}

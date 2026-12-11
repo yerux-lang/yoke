@@ -1,0 +1,128 @@
+// A database for Yoke views, in the manner of Flask-SQLAlchemy, on the storage engine of Yurt: declared models
+// and migrations, transactions, queries, and the helpers a view wants. Put a `Db` in the application's state.
+// The models, queries and transactions are those of `yurt.db`: import it alongside.
+import yoke
+import yurt.db
+import std.json
+import std.validation
+
+pub struct Db { database: db.Database }
+
+/// A database in memory, for development and tests.
+pub fn memory() -> Db { return Db { database: db.memory() } }
+
+/// The database kept at `path` (see `db.open`: write-ahead log, crash recovery).
+pub fn open(path: view String) -> Result<Db, String> {
+  return Ok(Db { database: db.open(path)? })
+}
+
+/// Wrap a `db.Database`, such as `db.test_database()`.
+pub fn from(database: view db.Database) -> Db { return Db { database: database.handle() } }
+
+fn row_json(row: view db.Row, hidden: view [Text]) -> json.Value {
+  var item = json.record()
+  item.put_int("id", row.id)
+  for i in 0..row.names.len() {
+    let name = row.names.at(i).clone()
+    var skip = false
+    for k in 0..hidden.len() {
+      if name.eq(String.from(hidden.at(k))) { skip = true }
+    }
+    if !skip { item.put_str(name, row.values.at(i)) }
+  }
+  return item.value()
+}
+
+/// A row as a JSON object: `id` and each field as text. Name in `hidden` what must not leave, such as password
+/// hashes.
+pub fn to_json(row: view db.Row, hidden: view [Text]) -> json.Value { return row_json(row, hidden) }
+
+pub fn list_json(rows: view List<db.Row>, hidden: view [Text]) -> json.Value {
+  var items = List<json.Value>.new()
+  for i in 0..rows.len() { items.push(row_json(rows.at(i), hidden)) }
+  return json.Value.Arr(move items)
+}
+
+/// The values of a posted form for the named fields only, ready for `insert` or `update`: a visitor cannot set
+/// the other columns.
+pub fn form_values(c: view yoke.Context, fields: view [Text]) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  for i in 0..fields.len() {
+    let name = String.from(fields.at(i))
+    out.push((name.clone(), c.form(name)))
+  }
+  return move out
+}
+
+impl Db {
+  /// The `db.Database` itself, for everything not wrapped here.
+  fn engine(view self) -> db.Database { return self.database.handle() }
+
+  fn migrate(view self, plan: view List<db.Migration>) -> Result<Int, String> { return self.database.migrate(plan) }
+
+  fn query(view self, model: view String) -> db.Query { return self.database.query(model) }
+
+  /// The row, or a 404.
+  fn get_or_404(view self, model: view String, id: Int) -> Result<db.Row, yoke.Abort> {
+    match self.database.get(model, id) {
+      Some(row) => { return Ok(row.clone()) }
+      None => { return Err(yoke.abort(404)) }
+    }
+  }
+
+  /// The first row whose field is `value`, or a 404.
+  fn first_or_404(view self, model: view String, field: view String, value: view String) -> Result<db.Row, yoke.Abort> {
+    match self.database.first(model, field, value) {
+      Some(row) => { return Ok(row.clone()) }
+      None => { return Err(yoke.abort(404)) }
+    }
+  }
+
+  /// Insert, answering invalid values with a 422 that says what is wrong; the id of the row.
+  fn add(view self, model: view String, values: view List<(String, String)>) -> Result<Int, yoke.Abort> {
+    match self.database.insert(model, values) {
+      Ok(id) => { return Ok(id) }
+      Err(problems) => { return Err(yoke.abort_with(422, validation.display(problems))) }
+    }
+  }
+
+  /// Change the given fields of a row: 404 when it is not there, 422 for invalid values.
+  fn change(view self, model: view String, id: Int, values: view List<(String, String)>) -> Result<Int, yoke.Abort> {
+    if self.database.get(model, id).is_none() { return Err(yoke.abort(404)) }
+    match self.database.update(model, id, values) {
+      Ok(done) => { return Ok(done) }
+      Err(problems) => { return Err(yoke.abort_with(422, validation.display(problems))) }
+    }
+  }
+
+  /// Delete a row: 404 when it is not there, 409 when others refer to it.
+  fn remove(view self, model: view String, id: Int) -> Result<Bool, yoke.Abort> {
+    match self.database.delete(model, id) {
+      Ok(found) => {
+        if !found { return Err(yoke.abort(404)) }
+        return Ok(true)
+      }
+      Err(why) => { return Err(yoke.abort_with(409, why)) }
+    }
+  }
+
+  /// All the changes of `work`, or none.
+  fn transaction(view self, work: view fn(view db.Database) -> Result<Bool, String>) -> Result<Bool, String> {
+    return self.database.atomic(work)
+  }
+
+  /// `{{"items": [..], "next": ".."}}` for the page that `?cursor=` names, of at most `size` rows. A bad cursor is
+  /// a 400.
+  fn page_json(view self, c: view yoke.Context, query: view db.Query, size: Int, hidden: view [Text]) -> Result<json.Value, yoke.Abort> {
+    let cursor = c.arg(String.from("cursor")).unwrap_or(String.new())
+    match query.page_after(cursor, size) {
+      Ok(page) => {
+        var out = json.record()
+        out.put("items", list_json(page.rows, hidden))
+        out.put_str("next", page.next)
+        return Ok(out.value())
+      }
+      Err(why) => { return Err(yoke.abort_with(400, why)) }
+    }
+  }
+}

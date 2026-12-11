@@ -1,0 +1,43 @@
+import yoke
+import yoke.testing
+import yoke_limiter
+import std.time
+
+struct Site { limits: yoke_limiter.Limiter }
+
+fn data(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("data")) }
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    yoke_limiter.limit(app, self.limits, "all", 5, 60, yoke_limiter.forwarded)
+    app.get("/", "home", data)
+    app.register_blueprint("/api", "api", |api| {
+      api.get("/data", "data", data)
+    })
+  }
+}
+
+fn from(client: mut testing.Client<Site>, who: Text) -> yoke.Response {
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("X-Forwarded-For"), String.from(who)))
+  return client.request_with(String.from("GET"), String.from("/"), headers, "", "")
+}
+
+test "each key has its own count" {
+  var client = testing.client(Site { limits: yoke_limiter.limiter() }, yoke.configure("test only: thirty-two bytes at least"))
+  for i in 0..5 { assert(from(client, "10.0.0.1").status == 200) }
+  let refused = from(client, "10.0.0.1")
+  assert(refused.status == 429)
+  assert(!testing.header(refused, "Retry-After").eq(""))
+  // what a visitor puts before the proxy's entry does not change the key
+  assert(from(client, "1.2.3.4, 10.0.0.1").status == 429)
+  assert(from(client, "10.0.0.2").status == 200)
+}
+
+test "the window slides" {
+  let limits = yoke_limiter.limiter()
+  assert(limits.hit("a", 2, 1) == 0 && limits.hit("a", 2, 1) == 0)
+  assert(limits.hit("a", 2, 1) == 1)
+  time.sleep_ms(1100)
+  assert(limits.hit("a", 2, 1) == 0)
+}

@@ -1,0 +1,90 @@
+// Rate limits, as Flask-Limiter: at most so many requests per key in a sliding window. The counts live in the
+// memory of one process, so put a `Limiter` in the application's state.
+import yoke
+import std.json
+import std.time
+
+struct Count { times: List<Int> }
+
+derive Clone for Count
+
+pub struct Limiter { counts: Shared<Locked<Map<String, Count>>> }
+
+pub fn limiter() -> Limiter { return Limiter { counts: Shared.new(Locked.new(Map<String, Count>.new())) } }
+
+// how many keys are remembered
+const KEYS: Int = 10000
+
+// seconds until the key may try again, 0 when this attempt is counted and allowed
+fn take(counts: mut Map<String, Count>, key: view String, most: Int, window: Int, now: Int) -> Int {
+  let at = counts.find(key)
+  var times = List<Int>.new()
+  if at >= 0 {
+    let held = counts.vals.at(at).clone()
+    for i in 0..held.times.len() {
+      if held.times.at(i) > now - window { times.push(held.times.at(i)) }
+    }
+  }
+  if times.len() >= most {
+    return (times.at(times.len() - most) + window - now + 999) / 1000
+  }
+  times.push(now)
+  if at < 0 && counts.len() >= KEYS {
+    let oldest = counts.keys.at(0).clone()
+    let _ = counts.remove(oldest)
+  }
+  counts.insert(key.clone(), Count { times: move times })
+  return 0
+}
+
+impl Limiter {
+  fn handle(view self) -> Limiter { return Limiter { counts: self.counts.clone() } }
+
+  /// Count an attempt of `key` against `most` per `seconds`: 0 when it may go on, else the seconds to wait.
+  fn hit(view self, key: view String, most: Int, seconds: Int) -> Int {
+    let now = time.monotonic_ns() / 1000000
+    return self.counts.get().with(|counts| take(counts, key, most, seconds * 1000, now))
+  }
+}
+
+/// The 429 answer, with `Retry-After`.
+pub fn too_many(wait_seconds: Int) -> yoke.Response {
+  var answer = yoke.make_response("too many requests", 429, "text/plain; charset=utf-8")
+  yoke.header(answer, "Retry-After", "{wait_seconds}")
+  return move answer
+}
+
+/// Every visitor of the application shares one count.
+pub fn everyone(c: view yoke.Context) -> String { return String.new() }
+
+/// By the value of `X-Forwarded-For`'s last entry. Use it only behind a proxy that sets the header: without one,
+/// the visitor writes it and the limit means nothing.
+pub fn forwarded(c: view yoke.Context) -> String {
+  let line = c.header("x-forwarded-for").unwrap_or(String.new())
+  let parts = line.split(",")
+  if parts.len() == 0 { return String.new() }
+  return String.from(parts.at(parts.len() - 1).trim())
+}
+
+/// `most` requests per `seconds` for each key `by` gives, over the whole application. Call from `setup`;
+/// `name` keeps its counts apart from other limits.
+pub fn limit<S>(app: mut yoke.App<S>, limiter: view Limiter, name: Text, most: Int, seconds: Int, by: shared fn(view yoke.Context) -> String) {
+  let kept = Shared.new(limiter.handle())
+  app.before_request(move |state, c| {
+    let key = by(c)
+    let wait = kept.get().hit("{name}|{key}", most, seconds)
+    if wait > 0 { return Ok(Some(too_many(wait))) }
+    return Ok(None)
+  })
+}
+
+/// `limit` for the views of the blueprint being registered.
+pub fn limit_blueprint<S>(app: mut yoke.App<S>, limiter: view Limiter, name: Text, most: Int, seconds: Int, by: shared fn(view yoke.Context) -> String) {
+  let kept = Shared.new(limiter.handle())
+  app.before_blueprint_request(move |state, c| {
+    let key = by(c)
+    let wait = kept.get().hit("{name}|{key}", most, seconds)
+    if wait > 0 { return Ok(Some(too_many(wait))) }
+    return Ok(None)
+  })
+}

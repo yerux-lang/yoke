@@ -1,0 +1,42 @@
+import yoke
+import yoke.testing
+import yoke_cors
+
+struct Site { credentials: Bool }
+
+fn data(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("data")) }
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    var options = yoke_cors.options(["https://app.example.org"])
+    options.credentials = self.credentials
+    options.prefix = String.from("/api/")
+    yoke_cors.init(app, move options)
+    app.get("/api/data", "data", data)
+    app.get("/page", "page", data)
+  }
+}
+
+fn ask(method: Text, target: Text, origin: Text) -> yoke.Response {
+  var client = testing.client(Site { credentials: true }, yoke.configure("test only: thirty-two bytes at least"))
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("Origin"), String.from(origin)))
+  headers.push((String.from("Access-Control-Request-Method"), String.from("GET")))
+  return client.request_with(String.from(method), String.from(target), headers, "", "")
+}
+
+test "a listed origin may read and preflight" {
+  let read = ask("GET", "/api/data", "https://app.example.org")
+  assert(testing.header(read, "Access-Control-Allow-Origin").eq("https://app.example.org"))
+  assert(testing.header(read, "Access-Control-Allow-Credentials").eq("true"))
+  let preflight = ask("OPTIONS", "/api/data", "https://app.example.org")
+  assert(preflight.status == 204)
+  assert(testing.header(preflight, "Access-Control-Allow-Methods").starts_with("GET, "))
+}
+
+test "other origins and other paths get nothing" {
+  assert(testing.header(ask("GET", "/api/data", "https://evil.example"), "Access-Control-Allow-Origin").eq(""))
+  assert(testing.header(ask("GET", "/api/data", "https://app.example.org.evil.example"), "Access-Control-Allow-Origin").eq(""))
+  assert(testing.header(ask("OPTIONS", "/api/data", "null"), "Access-Control-Allow-Methods").eq(""))
+  assert(testing.header(ask("GET", "/page", "https://app.example.org"), "Access-Control-Allow-Origin").eq(""))
+}

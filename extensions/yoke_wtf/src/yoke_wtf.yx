@@ -1,0 +1,241 @@
+// Declared forms, as Flask-WTF: the fields and their rules in one place, which read the post, say what is
+// wrong and draw the form again with what was typed. CSRF is yoke's own: set `cfg.csrf`.
+import yoke
+import std.json
+
+pub struct Field {
+  name: String,
+  /// text, password, email, integer, checkbox, textarea, select or hidden
+  kind: String,
+  label: String,
+  required: Bool,
+  min_length: Int,
+  max_length: Int,
+  lowest: Int,
+  highest: Int,
+  choices: List<String>,
+  /// the name of a field this one must repeat
+  same_as: String,
+}
+
+derive Clone for Field
+
+pub struct Form { fields: List<Field> }
+
+derive Clone for Form
+
+pub struct Error { field: String, message: String }
+
+/// A submitted form: the cleaned values and what is wrong with them.
+pub struct Bound { names: List<String>, values: List<String>, errors: List<Error> }
+
+pub fn form() -> Form { return Form { fields: List<Field>.new() } }
+
+fn titled(name: view String) -> String {
+  if name.is_empty() { return String.new() }
+  var out = name.slice(0, 1).to_upper()
+  out.push_str(name.slice(1, name.len()).replace("_", " "))
+  return move out
+}
+
+fn field(name: view String, kind: Text) -> Field {
+  return Field {
+    name: name.clone(), kind: String.from(kind), label: titled(name), required: false, min_length: 0,
+    max_length: 10000, lowest: -4611686018427387903, highest: 4611686018427387903, choices: List<String>.new(),
+    same_as: String.new(),
+  }
+}
+
+impl Form {
+  fn add(view self, made: Field) -> Form {
+    var next = self.clone()
+    next.fields.push(move made)
+    return move next
+  }
+
+  // the field the rules below apply to: the last one added
+  fn last(view self, change: view fn(mut Field)) -> Form {
+    var next = self.clone()
+    if next.fields.len() > 0 {
+      var chosen = next.fields.at(next.fields.len() - 1).clone()
+      change(chosen)
+      next.fields.set(next.fields.len() - 1, move chosen)
+    }
+    return move next
+  }
+
+  fn text(view self, name: view String) -> Form { return self.add(field(name, "text")) }
+
+  fn password(view self, name: view String) -> Form { return self.add(field(name, "password")) }
+
+  fn email(view self, name: view String) -> Form { return self.add(field(name, "email")) }
+
+  fn integer(view self, name: view String) -> Form { return self.add(field(name, "integer")) }
+
+  fn checkbox(view self, name: view String) -> Form { return self.add(field(name, "checkbox")) }
+
+  fn textarea(view self, name: view String) -> Form { return self.add(field(name, "textarea")) }
+
+  fn hidden(view self, name: view String) -> Form { return self.add(field(name, "hidden")) }
+
+  fn select(view self, name: view String, choices: view [Text]) -> Form {
+    var made = field(name, "select")
+    for i in 0..choices.len() { made.choices.push(String.from(choices.at(i))) }
+    return self.add(move made)
+  }
+
+  fn required(view self) -> Form { return self.last(|f| { f.required = true }) }
+
+  fn label(view self, text: view String) -> Form { return self.last(|f| { f.label = text.clone() }) }
+
+  /// Between `low` and `high` bytes.
+  fn length(view self, low: Int, high: Int) -> Form {
+    return self.last(|f| {
+      f.min_length = low
+      f.max_length = high
+    })
+  }
+
+  /// A number between `low` and `high`.
+  fn range(view self, low: Int, high: Int) -> Form {
+    return self.last(|f| {
+      f.lowest = low
+      f.highest = high
+    })
+  }
+
+  fn equal_to(view self, name: view String) -> Form { return self.last(|f| { f.same_as = name.clone() }) }
+
+  /// Read the posted fields and check them.
+  fn validate(view self, c: view yoke.Context) -> Bound {
+    var bound = Bound { names: List<String>.new(), values: List<String>.new(), errors: List<Error>.new() }
+    for i in 0..self.fields.len() {
+      let spec = self.fields.at(i)
+      var value = c.form(spec.name)
+      if !spec.kind.eq("password") && !spec.kind.eq("textarea") { value = String.from(value.trim()) }
+      if spec.kind.eq("checkbox") {
+        var word = String.from("false")
+        if !value.is_empty() { word = String.from("true") }
+        value = move word
+      }
+      let message = check(spec, value, c.form(spec.same_as))
+      if !message.is_empty() { bound.errors.push(Error { field: spec.name.clone(), message: move message }) }
+      bound.names.push(spec.name.clone())
+      bound.values.push(move value)
+    }
+    return move bound
+  }
+
+  /// `validate` when the request is a POST, else None: show the form empty then.
+  fn validate_on_submit(view self, c: view yoke.Context) -> Option<Bound> {
+    if !c.method.eq("POST") { return None }
+    return Some(self.validate(c))
+  }
+
+  /// The `<form>`, with the CSRF token, the values of `bound` (passwords excepted) and its errors.
+  fn render(view self, c: mut yoke.Context, bound: view Bound, action: view String, submit: view String) -> Result<String, yoke.Abort> {
+    let token = c.csrf_token()?
+    var out = "<form method=\"post\" action=\"{yoke.escape(action)}\">"
+    out.push_str("<input type=\"hidden\" name=\"csrf_token\" value=\"{token}\">")
+    for i in 0..self.fields.len() {
+      let spec = self.fields.at(i)
+      var value = bound.text(spec.name)
+      if spec.kind.eq("password") { value.clear() }
+      let name = yoke.escape(spec.name)
+      var mark = ""
+      if spec.required { mark = " required" }
+      if spec.kind.eq("hidden") {
+        out.push_str("<input type=\"hidden\" name=\"{name}\" value=\"{yoke.escape(value)}\">")
+        continue
+      }
+      out.push_str("<p><label for=\"{name}\">{yoke.escape(spec.label)}</label> ")
+      if spec.kind.eq("textarea") {
+        out.push_str("<textarea id=\"{name}\" name=\"{name}\"{mark}>{yoke.escape(value)}</textarea>")
+      } else if spec.kind.eq("checkbox") {
+        var ticked = ""
+        if value.eq("true") { ticked = " checked" }
+        out.push_str("<input id=\"{name}\" type=\"checkbox\" name=\"{name}\" value=\"true\"{ticked}>")
+      } else if spec.kind.eq("select") {
+        out.push_str("<select id=\"{name}\" name=\"{name}\"{mark}>")
+        for k in 0..spec.choices.len() {
+          var chosen = ""
+          if spec.choices.at(k).eq(value) { chosen = " selected" }
+          out.push_str("<option{chosen}>{yoke.escape(spec.choices.at(k))}</option>")
+        }
+        out.push_str("</select>")
+      } else {
+        var kind = spec.kind.clone()
+        if kind.eq("integer") { kind = String.from("number") }
+        out.push_str("<input id=\"{name}\" type=\"{kind}\" name=\"{name}\" value=\"{yoke.escape(value)}\"{mark}>")
+      }
+      let problem = bound.error(spec.name)
+      if !problem.is_empty() { out.push_str("<span class=\"error\">{yoke.escape(problem)}</span>") }
+      out.push_str("</p>")
+    }
+    out.push_str("<button>{yoke.escape(submit)}</button></form>")
+    return Ok(move out)
+  }
+
+  /// A form with nothing typed yet.
+  fn empty(view self) -> Bound { return Bound { names: List<String>.new(), values: List<String>.new(), errors: List<Error>.new() } }
+}
+
+fn looks_like_email(value: view String) -> Bool {
+  let at = value.find("@")
+  if at <= 0 || value.contains(" ") { return false }
+  let domain = value.slice(at + 1, value.len())
+  return !domain.contains("@") && domain.find(".") > 0 && !domain.ends_with(".")
+}
+
+// the first thing wrong with one value, "" when it is fine
+fn check(spec: view Field, value: view String, other: view String) -> String {
+  if value.is_empty() || (spec.kind.eq("checkbox") && value.eq("false")) {
+    if spec.required { return String.from("this field is required") }
+    return String.new()
+  }
+  if value.len() < spec.min_length { return "at least {spec.min_length} characters" }
+  if value.len() > spec.max_length { return "at most {spec.max_length} characters" }
+  if spec.kind.eq("email") && !looks_like_email(value) { return String.from("enter a valid email address") }
+  if spec.kind.eq("integer") {
+    var number = 0
+    if !value.parse_int(number) { return String.from("enter a whole number") }
+    if number < spec.lowest { return "at least {spec.lowest}" }
+    if number > spec.highest { return "at most {spec.highest}" }
+  }
+  if spec.kind.eq("select") && !spec.choices.contains(value) { return String.from("not one of the choices") }
+  if !spec.same_as.is_empty() && !value.eq(other) { return "does not match {spec.same_as}" }
+  return String.new()
+}
+
+impl Bound {
+  fn is_valid(view self) -> Bool { return self.errors.is_empty() }
+
+  fn text(view self, name: view String) -> String {
+    for i in 0..self.names.len() {
+      if self.names.at(i).eq(name) { return self.values.at(i).clone() }
+    }
+    return String.new()
+  }
+
+  fn int(view self, name: view String) -> Int {
+    var number = 0
+    let value = self.text(name)
+    if !value.parse_int(number) { return 0 }
+    return number
+  }
+
+  fn flag(view self, name: view String) -> Bool { return self.text(name).eq("true") }
+
+  /// The message of a field, "" when it has none.
+  fn error(view self, name: view String) -> String {
+    for i in 0..self.errors.len() {
+      if self.errors.at(i).field.eq(name) { return self.errors.at(i).message.clone() }
+    }
+    return String.new()
+  }
+
+  /// Add a message of your own rule, such as "already taken".
+  fn reject(mut self, name: view String, message: view String) {
+    self.errors.push(Error { field: name.clone(), message: message.clone() })
+  }
+}

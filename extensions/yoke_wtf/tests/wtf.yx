@@ -1,0 +1,72 @@
+import yoke
+import yoke.testing
+import yoke_wtf
+
+struct Site { name: String }
+
+fn signup() -> yoke_wtf.Form {
+  return yoke_wtf.form()
+    .text("name").required().length(2, 20)
+    .email("email").required()
+    .integer("age").range(13, 120)
+    .password("password").required().length(8, 100)
+    .password("again").equal_to("password")
+    .select("plan", ["free", "paid"])
+    .checkbox("terms").required()
+}
+
+fn register(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let form = signup()
+  var shown = form.empty()
+  match form.validate_on_submit(c) {
+    Some(bound) => {
+      if bound.is_valid() { return Ok(yoke.text("welcome {bound.text("name")}, {bound.int("age")}")) }
+      shown = move bound
+    }
+    None => {}
+  }
+  return Ok(yoke.html(form.render(c, shown, "/signup", "Join")?))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) { app.route("GET,POST", "/signup", "signup", register) }
+}
+
+fn site() -> testing.Client<Site> {
+  var cfg = yoke.configure("test only: thirty-two bytes at least")
+  cfg.csrf = true
+  return testing.client(Site { name: String.new() }, move cfg)
+}
+
+fn post(client: mut testing.Client<Site>, pairs: view [(Text, Text)]) -> yoke.Response {
+  let _ = client.get("/signup")
+  var fields = List<(String, String)>.new()
+  fields.push((String.from("csrf_token"), client.session_value("_csrf").unwrap()))
+  for i in 0..pairs.len() { fields.push((String.from(pairs.at(i).0), String.from(pairs.at(i).1))) }
+  return client.post_form("/signup", fields)
+}
+
+test "a good form is accepted" {
+  var client = site()
+  let answer = post(client, [("name", " Ada "), ("email", "ada@example.org"), ("age", "36"), ("password", "a long secret"), ("again", "a long secret"), ("plan", "paid"), ("terms", "true")])
+  assert(answer.body.eq("welcome Ada, 36"))
+}
+
+test "errors are shown beside what was typed, passwords excepted" {
+  var client = site()
+  let answer = post(client, [("name", "<b>"), ("email", "nope"), ("age", "7"), ("password", "a long secret"), ("again", "another"), ("plan", "gold")])
+  assert(answer.status == 200)
+  assert(answer.body.contains("value=\"&lt;b&gt;\""))
+  assert(answer.body.contains("enter a valid email address"))
+  assert(answer.body.contains("at least 13"))
+  assert(answer.body.contains("does not match password"))
+  assert(answer.body.contains("not one of the choices"))
+  assert(answer.body.contains("this field is required"))
+  assert(!answer.body.contains("a long secret"))
+}
+
+test "a post without the token is refused" {
+  var client = site()
+  let fields = List<(String, String)>.new()
+  assert(client.post_form("/signup", fields).status == 403)
+}
