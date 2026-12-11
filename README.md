@@ -42,6 +42,15 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 | `render_template("x.html", a=..)` | `c.render("x.html", json_object)` |
 | `app.config`, `from_file` | `yoke.configure(key)`, `cfg.from_toml(file)`, `cfg.from_env()` |
 | `app.test_client()` | `import yoke.testing`, `testing.client(app, cfg)`; `get`, `post_form`, `post_json`, `follow`, `cookie` |
+| `put`, `patch`, `delete` | `app.put` / `app.patch` / `app.delete` |
+| `context_processor` | `app.context_processor(fn)`; runs before the view |
+| `flash(msg, category)` | `c.flash_as(category, msg)`; templates loop over `flashes` |
+| `send_from_directory(.., as_attachment=True)` | `c.send_from_directory(dir, name, download_name)` |
+| `flask routes` | `yoke.route_list(app)` |
+| `teardown_request` | `app.teardown_request(fn)` |
+| `csrf.exempt` | `app.csrf_exempt("api")` |
+| `flask run`, `flask routes`, `@app.cli.command` | `cli.dispatch(app, cfg, commands, args)` from `yoke.cli` |
+| per-environment config | `cfg.from_environment(".")` |
 
 `cfg.from_env()` returns a result and applies typed overrides for `YOKE_SECRET_KEY`, `YOKE_STATIC_FOLDER`,
 `YOKE_TEMPLATE_FOLDER`, `YOKE_MAX_BODY`, `YOKE_SESSION_LIFETIME`, `YOKE_SECURE_COOKIES` and `YOKE_CSRF`.
@@ -65,7 +74,8 @@ Expressions have `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not`, `and`, `or`. Fil
 From `examples/hello`, run `yerux run` for a named route and `yerux test src` for its in-process test.
 Move on to [checks](examples/checks/) for routing, config and request bodies, to [Todo](examples/todo/) for a complete
 small app with persistence and to [Blog](examples/blog/)
-for accounts, forms, the JSON API and uploads. Run `bash check.sh` from the package root for all three.
+for accounts, forms, the JSON API and uploads. [Bookmarks](examples/bookmarks/) puts an HTML site and a JSON API together.
+Run `bash check.sh` from the package root for all of them.
 
 ## Deployment scope
 
@@ -73,5 +83,22 @@ for accounts, forms, the JSON API and uploads. Run `bash check.sh` from the pack
   the token automatically. Signed session cookies are readable by the client. Enable `secure_cookies` behind HTTPS.
 - `setup` builds a route table per request. Keep persistent request-to-request state in the application struct,
   for example in `Locked<T>`.
+- The server in Yerux 2.0.0 uses CPU while idle (Yerux friction 402). Run test servers under `timeout`.
 - The server listens on loopback. The library omits a reloader and debugger. The blog ships its own CLI and keeps
   accounts and posts in memory.
+
+## Coverage against Flask
+
+| Area | Covered | Pending |
+|---|---|---|
+| Routing | verbs, `int`/`float`/`uuid`/`path` converters, blueprints, `OPTIONS` | strict slashes, host and subdomain rules, custom converters, `url_defaults`, `url_value_preprocessor`, `_external` and `_anchor` URLs |
+| Views | functions, error handlers, before/after/teardown hooks | class-based `View` / `MethodView`, `after_this_request`, streaming |
+| Request and response | args, form, files, JSON, headers, cookies, downloads | `make_response`, remote address, host, trusted hosts, proxy headers |
+| Templates | inheritance, include, filters, context processors | macros, arithmetic, custom filters and globals, `render_template_string` |
+| Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
+| Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |
+| Command line | `run`, `routes`, custom commands | `shell`, `.env` files, reloader, debugger |
+| Extending | blueprints | signals, logging, extension protocol |
+| Testing | client with cookies and headers | session transactions, CLI runner |
+| Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API) | JavaScript fetch, background tasks |
+| Docs | this README, example READMEs | tutorial, deployment and pattern guides |

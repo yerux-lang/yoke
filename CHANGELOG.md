@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- `app.put`, `app.patch`, `app.delete`; `OPTIONS` is answered with `204` and `Allow`.
+- `<float:x>` and `<uuid:x>` converters (a value that does not convert is a 404).
+- `app.context_processor`, `c.flash_as(category, message)` and `flashes` in templates.
+- `c.send_from_directory(directory, name, download_name)`.
+- `yoke.route_list(app)`.
+- Test client: `delete`, `put_json`, `patch_json` and `request_with` extra headers.
+- `app.teardown_request` and `app.csrf_exempt(endpoint_or_blueprint)`.
+- `yoke.cli`: `run`, `routes`, `help` and the application's own commands.
+- `cfg.from_environment(directory)`: `config.toml`, `config.<YOKE_ENV>.toml` and `YOKE_*` variables.
+- Example `bookmarks`: HTML and JSON API.
+
 ## 0.2.0
 
 - Templates: filters, `set`, `for`/`else`, `<` `<=` `>` `>=` `in` and `super()`.

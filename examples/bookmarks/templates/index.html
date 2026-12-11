@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bookmarks</title>
+{% for f in flashes %}<p class="{{ f.category }}">{{ f.message }}</p>{% endfor %}
+{% if session.user %}
+<p>{{ session.user }}</p>
+<form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Sign out</button></form>
+<form method="post" action="{{ url_for('add') }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input name="url" placeholder="https://" required>
+<button>Save</button>
+</form>
+{% else %}
+<form method="post" action="{{ url_for('login') }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input name="user" required>
+<button>Sign in</button>
+</form>
+{% endif %}
+<ul>{% for item in items %}<li><a href="{{ item.url }}">{{ item.url }}</a> ({{ item.owner }})</li>{% endfor %}</ul>

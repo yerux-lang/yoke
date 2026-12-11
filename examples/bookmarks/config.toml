@@ -1,0 +1,4 @@
+[yoke]
+csrf = true
+session_lifetime = 86400
+max_body = 65536

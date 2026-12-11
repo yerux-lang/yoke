@@ -1,0 +1,40 @@
+// The command line of an application, as the `flask` command: `run`, `routes` and the application's own.
+import yoke
+
+pub struct Command<S> { name: String, help: String, run: fn(view S, view List<String>) -> Int }
+
+pub fn command<S>(name: view String, help: view String, run: fn(view S, view List<String>) -> Int) -> Command<S> {
+  return Command<S> { name: name.clone(), help: help.clone(), run: move run }
+}
+
+fn usage<S>(commands: view List<Command<S>>) {
+  print("commands:\n  run [PORT]  serve on 127.0.0.1 (5000)\n  routes      list the routes")
+  for i in 0..commands.len() { print("  {commands.at(i).name}  {commands.at(i).help}") }
+}
+
+/// Runs `args` (a command and its arguments) and returns the exit code: 2 for wrong usage.
+pub fn dispatch<S: yoke.Application>(app: S, cfg: yoke.Config, commands: view List<Command<S>>, args: view List<String>) -> Int {
+  if args.is_empty() { usage(commands); return 2 }
+  let name = args.at(0).clone()
+  var rest = List<String>.new()
+  for i in 1..args.len() { rest.push(args.at(i).clone()) }
+  if name.eq("run") && rest.len() <= 1 {
+    var port = 5000
+    if rest.len() == 1 && (!rest.at(0).parse_int(port) || port < 1 || port > 65535) {
+      print("run: the port is a number from 1 to 65535")
+      return 2
+    }
+    return yoke.run(move app, move cfg, port)
+  }
+  if name.eq("routes") && rest.is_empty() {
+    let routes = yoke.route_list(app)
+    for i in 0..routes.len() { print(routes.at(i)) }
+    return 0
+  }
+  if name.eq("help") { usage(commands); return 0 }
+  for i in 0..commands.len() {
+    if commands.at(i).name.eq(name) { return commands.at(i).run(app, rest) }
+  }
+  usage(commands)
+  return 2
+}

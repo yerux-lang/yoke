@@ -1,0 +1,43 @@
+// `yerux run src/main.yx -- run 5000`, `-- routes`, `-- check`; with no arguments, a request in the process.
+// BOOKMARKS_SECRET (32 bytes or more) is needed to serve; BOOKMARKS_TOKEN lets the API write.
+import bookmarks
+import yoke
+import yoke.cli
+import yoke.testing
+import std.env
+
+fn check(app: view bookmarks.Bookmarks, args: view List<String>) -> Int {
+  if app.api_token.is_empty() { print("BOOKMARKS_TOKEN is not set: the API is read only"); return 1 }
+  print("ok")
+  return 0
+}
+
+fn run() -> Int {
+  let args = env.args()
+  var rest = List<String>.new()
+  for i in 1..args.len() { rest.push(args.at(i).clone()) }
+  var secret = env.get("BOOKMARKS_SECRET").unwrap_or(String.new())
+  if secret.is_empty() {
+    if !rest.is_empty() && rest.at(0).eq("run") { print("set BOOKMARKS_SECRET to 32 bytes or more"); return 2 }
+    secret = String.from("tour only; not a deployed session secret")
+  }
+  let app = bookmarks.bookmarks(env.get("BOOKMARKS_TOKEN").unwrap_or(String.new()))
+  let cfg = match bookmarks.configure(secret) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return 1 }
+  }
+  if rest.is_empty() {
+    var client = testing.client(move app, move cfg)
+    let answer = client.get("/api/bookmarks")
+    print("GET /api/bookmarks -> {answer.status} {answer.body}")
+    return 0
+  }
+  var commands = List<cli.Command<bookmarks.Bookmarks>>.new()
+  commands.push(cli.command("check", "report missing settings", check))
+  return cli.dispatch(move app, move cfg, commands, rest)
+}
+
+fn main() {
+  let status = run()
+  if status != 0 { env.exit(status) }
+}

@@ -1,0 +1,101 @@
+import bookmarks
+import yoke.cli
+import yoke.testing
+import yoke
+import std.json
+import std.text
+
+fn client() -> testing.Client<bookmarks.Bookmarks> {
+  let cfg = bookmarks.configure("a test secret at least thirty-two bytes long").unwrap()
+  return testing.client(bookmarks.bookmarks("let-me-in"), move cfg)
+}
+
+fn field(name: view String, value: view String) -> (String, String) { return (name.clone(), value.clone()) }
+
+fn token(page: view yoke.Response) -> String {
+  let marker = String.from("name=\"csrf_token\" value=\"")
+  let at = page.body.find(marker)
+  assert(at >= 0)
+  return page.body.slice(at + marker.len(), at + marker.len() + 64)
+}
+
+test "signing in, saving and signing out keep a session and flash messages" {
+  var c = client()
+  let home = c.get("/")
+  var form = List<(String, String)>.new()
+  form.push(field("user", "ada"))
+  assert(c.post_form("/login", form).status == 403)
+  form.push(field("csrf_token", token(home)))
+  let sent = c.post_form("/login", form)
+  let welcome = c.follow(sent)
+  assert(welcome.body.contains("Signed in.") && welcome.body.contains("ada"))
+
+  var save = List<(String, String)>.new()
+  save.push(field("url", "javascript:alert(1)"))
+  save.push(field("csrf_token", token(welcome)))
+  let refused = c.post_form("/add", save)
+  let shown = c.follow(refused)
+  assert(shown.body.contains("class=\"error\"") && !shown.body.contains("href=\"javascript"))
+
+  var good = List<(String, String)>.new()
+  good.push(field("url", "https://example.com/?a=1&b=<x>"))
+  good.push(field("csrf_token", token(shown)))
+  let saved = c.post_form("/add", good)
+  let listed = c.follow(saved)
+  assert(listed.body.contains("https://example.com/?a=1&amp;b=&lt;x&gt;"))
+
+  var out = List<(String, String)>.new()
+  out.push(field("csrf_token", token(listed)))
+  assert(c.post_form("/logout", out).status == 302)
+  let after = c.get("/")
+  assert(!after.body.contains("Sign out"))
+}
+
+test "the API reads freely, writes with its token and answers errors as JSON" {
+  var c = client()
+  assert(c.get("/api/bookmarks").body.eq("[]"))
+  var entry = json.record()
+  entry.put_str("url", "https://example.com")
+  let value = entry.value()
+  let refused = c.post_json("/api/bookmarks", value)
+  assert(refused.status == 401 && refused.body.contains("\"error\":401"))
+  var headers = List<(String, String)>.new()
+  headers.push(field("Authorization", "Bearer let-me-in"))
+  let made = c.request_with("POST", "/api/bookmarks", headers, "application/json", "{{\"url\":\"https://example.com\"}}")
+  assert(made.status == 201 && made.body.contains("example.com"))
+  assert(c.request_with("POST", "/api/bookmarks", headers, "application/json", "{{}}").status == 422)
+  let missing = c.get("/api/nothing")
+  assert(missing.body.contains("\"error\":404"))
+  let page = c.get("/nothing")
+  assert(page.body.contains("<h1>404</h1>"))
+}
+
+fn echo(app: view bookmarks.Bookmarks, args: view List<String>) -> Int { return args.len() }
+
+fn words(first: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(first.clone())
+  return move out
+}
+
+fn dispatch(args: view List<String>) -> Int {
+  var commands = List<cli.Command<bookmarks.Bookmarks>>.new()
+  commands.push(cli.command("count", "count the arguments", echo))
+  let cfg = yoke.configure("a test secret at least thirty-two bytes long")
+  return cli.dispatch(bookmarks.bookmarks(""), move cfg, commands, args)
+}
+
+test "the command line lists routes and runs the application's commands" {
+  assert(dispatch(words("routes")) == 0 && dispatch(words("help")) == 0)
+  var args = words("count")
+  args.push(String.from("a"))
+  assert(dispatch(args) == 1)
+  assert(dispatch(words("nope")) == 2)
+  let none = List<String>.new()
+  assert(dispatch(none) == 2)
+}
+
+test "the environment's file is read over the common one" {
+  let cfg = bookmarks.configure("a test secret at least thirty-two bytes long").unwrap()
+  assert(cfg.csrf && cfg.session_lifetime_s == 86400 && !cfg.secure_cookies)
+}

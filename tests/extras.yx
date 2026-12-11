@@ -1,0 +1,79 @@
+import yoke
+import testing
+import std.json
+
+struct Site {}
+
+fn item(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("{c.method} {c.view_arg("id")}"))
+}
+
+fn say(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.flash_as("error", "no")
+  c.flash("yes")
+  return c.redirect_to("page")
+}
+
+fn page(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.render("p.html", json.record().value())
+}
+
+fn download(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.send_from_directory("src", c.view_arg("name"), "copy.yx")
+}
+
+fn brand(_site: view Site, _c: mut yoke.Context, data: mut List<json.Member>) {
+  data.push(json.member("brand", json.Value.Str(String.from("Acme"))))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.context_processor(brand)
+    app.put("/f/<float:id>", "float", item)
+    app.patch("/u/<uuid:id>", "uuid", item)
+    app.delete("/i/<int:id>", "int", item)
+    app.get("/say", "say", say)
+    app.get("/page", "page", page)
+    app.get("/file/<path:name>", "file", download)
+  }
+}
+
+fn client() -> testing.Client<Site> {
+  var cfg = yoke.configure("a test secret at least thirty-two bytes long")
+  cfg.add_template("p.html", "{{{{ brand }}}}{{% for f in flashes %}}[{{{{ f.category }}}}:{{{{ f.message }}}}]{{% endfor %}}{{% for m in get_flashed_messages() %}}({{{{ m }}}}){{% endfor %}}")
+  return testing.client(Site {}, move cfg)
+}
+
+test "verbs and converters" {
+  var c = client()
+  let empty = json.record().value()
+  assert(c.put_json("/f/1.5", empty).body.eq("PUT 1.5"))
+  assert(c.put_json("/f/1", empty).status == 404)
+  assert(c.patch_json("/u/0123abcd-0000-4000-8000-0123456789ab", empty).status == 200)
+  assert(c.patch_json("/u/nope", empty).status == 404)
+  assert(c.delete("/i/7").body.eq("DELETE 7"))
+  assert(c.delete("/i/-7").status == 404)
+  let options = c.request("OPTIONS", "/i/7", "", "")
+  assert(options.status == 204 && testing.header(options, "Allow").contains("DELETE"))
+}
+
+test "flashes keep their category and processors reach the template" {
+  var c = client()
+  let sent = c.get("/say")
+  let shown = c.follow(sent)
+  assert(shown.body.eq("Acme[error:no][message:yes](no)(yes)"))
+  assert(c.get("/page").body.eq("Acme"))
+}
+
+test "files are sent as downloads and stay inside their directory" {
+  var c = client()
+  let found = c.get("/file/yoke.yx")
+  assert(found.status == 200 && testing.header(found, "Content-Disposition").contains("copy.yx"))
+  assert(c.get("/file/..%2Fyerux.toml").status == 404)
+  assert(c.get("/file/none").status == 404)
+}
+
+test "route_list names every route" {
+  let routes = yoke.route_list(Site {})
+  assert(routes.len() == 6 && routes.at(0).eq("PUT /f/<float:id> float"))
+}

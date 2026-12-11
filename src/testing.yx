@@ -30,7 +30,14 @@ pub fn header(answer: view server.Response, name: view String) -> String {
 
 impl < S: yoke.Application > Client<S> {
   fn request(mut self, method: view String, target: view String, content_type: view String, body: view String) -> server.Response {
+    let none = List<(String, String)>.new()
+    return self.request_with(method, target, none, content_type, body)
+  }
+
+  /// A request with extra headers, such as `X-CSRF-Token`.
+  fn request_with(mut self, method: view String, target: view String, headers: view List<(String, String)>, content_type: view String, body: view String) -> server.Response {
     var raw = String.from("{method} {target} HTTP/1.1\r\nHost: localhost\r\n")
+    for i in 0..headers.len() { raw.push_str("{headers.at(i).0}: {headers.at(i).1}\r\n") }
     if self.cookies.len() > 0 {
       raw.push_str("Cookie: ")
       for i in 0..self.cookies.len() {
@@ -90,6 +97,16 @@ impl < S: yoke.Application > Client<S> {
       body.push_str("{template.quote(fields.at(i).0)}={template.quote(fields.at(i).1)}")
     }
     return self.request("POST", target, "application/x-www-form-urlencoded", body)
+  }
+
+  fn delete(mut self, target: view String) -> server.Response { return self.request("DELETE", target, "", "") }
+
+  fn put_json(mut self, target: view String, value: view json.Value) -> server.Response {
+    return self.request("PUT", target, "application/json", json.to_string(value))
+  }
+
+  fn patch_json(mut self, target: view String, value: view json.Value) -> server.Response {
+    return self.request("PATCH", target, "application/json", json.to_string(value))
   }
 
   fn post_json(mut self, target: view String, value: view json.Value) -> server.Response {

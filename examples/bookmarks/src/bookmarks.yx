@@ -1,0 +1,152 @@
+// Bookmarks as an HTML site and a JSON API: sessions, flashed messages, error handlers, request hooks.
+// The sign-in takes a name without a password: it shows sessions, not authentication.
+import yoke
+import std.json
+
+pub struct Entry { url: String, owner: String }
+
+derive Clone for Entry
+
+pub struct Bookmarks {
+  entries: Shared<Locked<List<Entry>>>,
+  /// requests served, counted at teardown
+  served: Shared<Atomic<Int>>,
+  api_token: String,
+}
+
+pub fn bookmarks(api_token: view String) -> Bookmarks {
+  return Bookmarks {
+    entries: Shared.new(Locked.new(List<Entry>.new())),
+    served: Shared.new(Atomic<Int>.new(0)),
+    api_token: api_token.clone(),
+  }
+}
+
+fn add_entry(self: view Bookmarks, url: view String, owner: view String) -> Bool {
+  if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 500 { return false }
+  let entry = Entry { url: url.clone(), owner: owner.clone() }
+  self.entries.get().with(|entries| {
+    entries.push(entry.clone())
+    return 0
+  })
+  return true
+}
+
+fn listed(self: view Bookmarks) -> json.Value {
+  let entries = self.entries.get().with(|entries| entries.clone())
+  var out = List<json.Value>.new()
+  for i in 0..entries.len() {
+    var item = json.record()
+    item.put_str("url", entries.at(i).url)
+    item.put_str("owner", entries.at(i).owner)
+    out.push(item.value())
+  }
+  return json.Value.Arr(move out)
+}
+
+fn index(self: view Bookmarks, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var data = json.record()
+  data.put("items", listed(self))
+  return c.render("index.html", data.value())
+}
+
+fn login(self: view Bookmarks, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let user = c.form("user")
+  if user.is_empty() || user.len() > 40 {
+    c.flash_as("error", "Give a name of at most 40 bytes.")
+  } else {
+    c.session_clear()
+    c.session_set("user", user)
+    c.flash("Signed in.")
+  }
+  return c.redirect_to("index")
+}
+
+fn logout(self: view Bookmarks, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_clear()
+  return c.redirect_to("index")
+}
+
+fn signed_in(c: view yoke.Context) -> Result<String, yoke.Abort> {
+  match c.session_get("user") {
+    Some(user) => { return Ok(move user) }
+    None => { return Err(yoke.abort(401)) }
+  }
+}
+
+fn add(self: view Bookmarks, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let user = signed_in(c)?
+  let url = c.form("url")
+  if add_entry(self, url, user) {
+    c.flash("Saved.")
+  } else {
+    c.flash_as("error", "Only http and https addresses.")
+  }
+  return c.redirect_to("index")
+}
+
+fn api_list(self: view Bookmarks, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.json_response(listed(self)))
+}
+
+fn api_add(self: view Bookmarks, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let body = c.json_body()?
+  let url = match json.get_str(body, "url") {
+    Some(value) => { move value }
+    None => { return Err(yoke.abort_with(422, "send a url")) }
+  }
+  if !add_entry(self, url, "api") { return Err(yoke.abort_with(422, "only http and https addresses")) }
+  return Ok(yoke.status(201, yoke.json_response(listed(self))))
+}
+
+// the API takes a bearer token instead of the session
+fn require_token(self: view Bookmarks, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  if c.method.eq("GET") || c.method.eq("HEAD") { return Ok(None) }
+  let sent = c.header("authorization").unwrap_or(String.new())
+  if self.api_token.is_empty() || !sent.eq("Bearer {self.api_token}") { return Err(yoke.abort(401)) }
+  return Ok(None)
+}
+
+// errors are JSON under /api and a page elsewhere
+fn problem(self: view Bookmarks, c: mut yoke.Context, a: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  if c.path.starts_with("/api/") {
+    var body = json.record()
+    body.put_int("error", a.status)
+    body.put_str("message", a.message)
+    return Ok(yoke.json_response(body.value()))
+  }
+  return Ok(yoke.html("<!doctype html><h1>{a.status}</h1><a href=\"/\">Back</a>"))
+}
+
+fn count(self: view Bookmarks, c: view yoke.Context, answer: view yoke.Response) {
+  let _ = self.served.get().add(1)
+}
+
+fn api(app: mut yoke.App<Bookmarks>) {
+  app.before_blueprint_request(require_token)
+  app.get("/bookmarks", "list", api_list)
+  app.post("/bookmarks", "add", api_add)
+}
+
+impl yoke.Application for Bookmarks {
+  fn setup(view self, app: mut yoke.App<Bookmarks>) {
+    app.get("/", "index", index)
+    app.post("/login", "login", login)
+    app.post("/logout", "logout", logout)
+    app.post("/add", "add", add)
+    app.register_blueprint("/api", "api", api)
+    app.csrf_exempt("api")
+    app.errorhandler(401, problem)
+    app.errorhandler(404, problem)
+    app.errorhandler(422, problem)
+    app.teardown_request(count)
+  }
+}
+
+/// The settings of the environment in `YOKE_ENV`. CSRF protects the HTML forms.
+pub fn configure(secret_key: view String) -> Result<yoke.Config, String> {
+  var cfg = yoke.configure(secret_key)
+  cfg.template_folder = String.from("templates")
+  let _ = cfg.from_environment(".")?
+  return Ok(move cfg)
+}
