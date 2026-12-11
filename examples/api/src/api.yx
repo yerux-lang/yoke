@@ -1,0 +1,252 @@
+// A REST API for to-do tasks: signed JWT bearer tokens, nested blueprints, JSON errors and a stream of
+// server-sent events. Each user sees only their own tasks.
+import yoke
+import yoke.jwt
+import std.crypto
+import std.json
+import std.time
+
+pub struct Task { id: Int, owner: String, title: String, done: Bool }
+
+derive Clone for Task
+
+struct Data { tasks: List<Task>, next_id: Int, version: Int }
+
+struct User { name: String, hash: String }
+
+derive Clone for User
+
+pub struct Api {
+  /// signs the tokens: its own secret, not the one of the session cookie
+  token_key: String,
+  token_seconds: Int,
+  users: Shared<Locked<List<User>>>,
+  data: Shared<Locked<Data>>,
+  rounds: Int,
+}
+
+/// `rounds` of password hashing: crypto's default is 600000; tests use fewer.
+pub fn api(token_key: view String, token_seconds: Int, rounds: Int) -> Api {
+  return Api {
+    token_key: token_key.clone(), token_seconds: token_seconds, rounds: rounds,
+    users: Shared.new(Locked.new(List<User>.new())),
+    data: Shared.new(Locked.new(Data { tasks: List<Task>.new(), next_id: 1, version: 0 })),
+  }
+}
+
+impl Api {
+  fn add_user(view self, name: view String, password: view String) -> Bool {
+    let hashed = match crypto.hash_password_with(password, self.rounds) {
+      Ok(value) => { move value }
+      Err(_) => { return false }
+    }
+    return self.users.get().with(|users| {
+      for i in 0..users.len() {
+        if users.at(i).name.eq(name) { return false }
+      }
+      users.push(User { name: name.clone(), hash: hashed.clone() })
+      return true
+    })
+  }
+
+  fn tasks_of(view self, owner: view String) -> List<Task> {
+    return self.data.get().with(|data| {
+      var out = List<Task>.new()
+      for i in 0..data.tasks.len() {
+        if data.tasks.at(i).owner.eq(owner) { out.push(data.tasks.at(i).clone()) }
+      }
+      return move out
+    })
+  }
+}
+
+fn json_of(task: view Task) -> json.Value {
+  var item = json.record()
+  item.put_int("id", task.id)
+  item.put_str("title", task.title)
+  item.put_bool("done", task.done)
+  return item.value()
+}
+
+fn list_json(tasks: view List<Task>) -> json.Value {
+  var items = List<json.Value>.new()
+  for i in 0..tasks.len() { items.push(json_of(tasks.at(i))) }
+  return json.Value.Arr(move items)
+}
+
+// `{{"error": ".."}}` with the status of the problem
+fn problem_json(self: view Api, c: mut yoke.Context, problem: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  var body = json.record()
+  var message = problem.message.clone()
+  if message.is_empty() { message = String.from("request refused") }
+  body.put_str("error", message)
+  return Ok(yoke.jsonify_status(problem.status, body.value()))
+}
+
+fn issue_token(self: view Api, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let sent = c.json_body()?
+  let name = json.get_str(sent, "username").unwrap_or(String.new())
+  let password = json.get_str(sent, "password").unwrap_or(String.new())
+  let found = self.users.get().with(|users| {
+    for i in 0..users.len() {
+      if users.at(i).name.eq(name) { return Some(users.at(i).hash.clone()) }
+    }
+    return Option<String>.None
+  })
+  var valid = false
+  match found {
+    Some(hashed) => { valid = crypto.verify_password(password, hashed) }
+    None => {
+      // an unknown name costs as much as a wrong password
+      let _ = crypto.hash_password_with(password, self.rounds)
+    }
+  }
+  if !valid { return Err(yoke.abort_with(401, "wrong username or password")) }
+  var claims = json.record()
+  claims.put_str("sub", name)
+  var body = json.record()
+  body.put_str("access_token", jwt.encode(claims.value(), self.token_key, self.token_seconds))
+  body.put_str("token_type", "Bearer")
+  body.put_int("expires_in", self.token_seconds)
+  return Ok(yoke.jsonify(body.value()))
+}
+
+// every view under /api/v1/tasks needs a token; the name in it goes to `g.user`
+fn require_token(self: view Api, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  let sent = c.header("authorization").unwrap_or(String.new())
+  if !sent.starts_with("Bearer ") { return Err(yoke.abort_with(401, "a bearer token is required")) }
+  let token = sent.slice(7, sent.len())
+  let claims = match jwt.decode(token, self.token_key) {
+    Ok(value) => { move value }
+    Err(why) => { return Err(yoke.abort_with(401, why)) }
+  }
+  c.set_g("user", json.Value.Str(json.get_str(claims, "sub").unwrap_or(String.new())))
+  return Ok(None)
+}
+
+fn user_of(c: view yoke.Context) -> String {
+  match c.g("user") {
+    Some(value) => { return json.as_str(value).unwrap_or(String.new()) }
+    None => { return String.new() }
+  }
+}
+
+fn list_tasks(self: view Api, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.jsonify(list_json(self.tasks_of(user_of(c)))))
+}
+
+fn create_task(self: view Api, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let sent = c.json_body()?
+  let title = json.get_str(sent, "title").unwrap_or(String.new())
+  if title.trim().eq("") || title.len() > 200 { return Err(yoke.abort_with(422, "title: 1 to 200 bytes")) }
+  let owner = user_of(c)
+  let task = self.data.get().with(|data| {
+    let made = Task { id: data.next_id, owner: owner.clone(), title: title.clone(), done: false }
+    data.next_id = data.next_id + 1
+    data.version = data.version + 1
+    data.tasks.push(made.clone())
+    return made.clone()
+  })
+  var answer = yoke.jsonify_status(201, json_of(task))
+  yoke.header(answer, "Location", c.url_with(".task", "id", "{task.id}")?)
+  return Ok(move answer)
+}
+
+// someone else's task is not found, not forbidden: its id says nothing
+fn own_task(self: view Api, c: view yoke.Context) -> Result<Task, yoke.Abort> {
+  let id = c.view_int("id")
+  let owned = self.tasks_of(user_of(c))
+  for i in 0..owned.len() {
+    if owned.at(i).id == id { return Ok(owned.at(i).clone()) }
+  }
+  return Err(yoke.abort_with(404, "no such task"))
+}
+
+fn show_task(self: view Api, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let task = own_task(self, c)?
+  return Ok(yoke.jsonify(json_of(task)))
+}
+
+fn change_task(self: view Api, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let task = own_task(self, c)?
+  let sent = c.json_body()?
+  let done = match json.get_bool(sent, "done") {
+    Some(value) => { value }
+    None => { return Err(yoke.abort_with(422, "done: true or false")) }
+  }
+  self.data.get().with(|data| {
+    for i in 0..data.tasks.len() {
+      if data.tasks.at(i).id == task.id { data.tasks[i].done = done }
+    }
+    data.version = data.version + 1
+    return 0
+  })
+  var changed = task.clone()
+  changed.done = done
+  return Ok(yoke.jsonify(json_of(changed)))
+}
+
+fn delete_task(self: view Api, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let task = own_task(self, c)?
+  self.data.get().with(|data| {
+    for i in 0..data.tasks.len() {
+      if data.tasks.at(i).id == task.id {
+        let _ = data.tasks.remove(i)
+        break
+      }
+    }
+    data.version = data.version + 1
+    return 0
+  })
+  return Ok(yoke.status(204, yoke.text("")))
+}
+
+// the list as it is now, then again after each change, for at most `?seconds=` (30)
+fn watch_tasks(self: view Api, c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
+  let owner = user_of(c)
+  var seconds = 30
+  let asked = c.arg("seconds").unwrap_or(String.new())
+  if !asked.is_empty() && (!asked.parse_int(seconds) || seconds < 0 || seconds > 300) {
+    return Err(yoke.abort_with(422, "seconds: 0 to 300"))
+  }
+  let _ = out.start(200, "text/event-stream")
+  let until = time.monotonic_ns() + seconds * 1000000000
+  var seen = -1
+  while out.open() {
+    let version = self.data.get().with(|data| data.version)
+    if version != seen {
+      seen = version
+      if !out.event("tasks", json.to_string(list_json(self.tasks_of(owner)))) { break }
+    }
+    if time.monotonic_ns() >= until { break }
+    time.sleep_ms(200)
+  }
+  return Ok(true)
+}
+
+impl yoke.Application for Api {
+  fn setup(view self, app: mut yoke.App<Api>) {
+    // the API takes its credentials from a header, which another site cannot send for the visitor
+    app.csrf_exempt("api")
+    app.errorhandler(404, problem_json)
+    app.errorhandler(405, problem_json)
+    app.register_blueprint("/api", "api", |api| {
+      api.register_blueprint("/v1", "v1", |v1| {
+        v1.blueprint_errorhandler(400, problem_json)
+        v1.blueprint_errorhandler(401, problem_json)
+        v1.blueprint_errorhandler(404, problem_json)
+        v1.blueprint_errorhandler(422, problem_json)
+        v1.post("/token", "token", issue_token)
+        v1.register_blueprint("/tasks", "tasks", |tasks| {
+          tasks.before_blueprint_request(require_token)
+          tasks.get("", "list", list_tasks)
+          tasks.post("", "create", create_task)
+          tasks.stream("/events", "events", watch_tasks)
+          tasks.get("/<int:id>", "task", show_task)
+          tasks.patch("/<int:id>", "change", change_task)
+          tasks.delete("/<int:id>", "delete", delete_task)
+        })
+      })
+    })
+  }
+}

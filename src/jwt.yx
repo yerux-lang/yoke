@@ -1,0 +1,111 @@
+// yoke.jwt: JSON Web Tokens signed with HMAC-SHA256 (HS256, RFC 7519), the only algorithm accepted.
+import std.base64
+import std.crypto
+import std.hash
+import std.json
+import std.time
+
+fn now_s() -> Int { return time.unix_nanos() / 1000000000 }
+
+// base64 with the URL alphabet and no padding
+fn url_encode(bytes: view String) -> String {
+  let plain = base64.encode(bytes)
+  var out = String.new()
+  for i in 0..plain.len() {
+    let b = plain.byte(i)
+    if b == 43 { out.push_byte(45) } else if b == 47 { out.push_byte(95) } else if b != 61 { out.push_byte(b) }
+  }
+  return move out
+}
+
+fn url_decode(text: view String) -> Option<String> {
+  var plain = String.new()
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b == 45 { plain.push_byte(43) } else if b == 95 { plain.push_byte(47) } else if b == 43 || b == 47 || b == 61 { return None } else { plain.push_byte(b) }
+  }
+  while plain.len() % 4 != 0 { plain.push_byte(61) }
+  match base64.decode(plain) {
+    Ok(value) => { return Some(move value) }
+    Err(_) => { return None }
+  }
+}
+
+fn nibble(b: Int) -> Int {
+  if b >= 48 && b <= 57 { return b - 48 }
+  return b - 87
+}
+
+fn signature(key: view String, signed: view String) -> String {
+  let hex = hash.hmac_sha256(key, signed)
+  var raw = String.new()
+  var i = 0
+  while i + 1 < hex.len() {
+    raw.push_byte(nibble(hex.byte(i)) * 16 + nibble(hex.byte(i + 1)))
+    i = i + 2
+  }
+  return url_encode(raw)
+}
+
+/// A token over `claims` (a JSON object, such as `{{"sub": "ada"}}`) that expires in `lifetime_s` seconds: `iat`
+/// and `exp` are set here and replace any given. The claims are readable by whoever holds the token. `key`
+/// should be 32 random bytes or more.
+pub fn encode(claims: view json.Value, key: view String, lifetime_s: Int) -> String {
+  var members = List<json.Member>.new()
+  match claims {
+    Obj(given) => {
+      for i in 0..given.len() {
+        let name = given.at(i).key.clone()
+        if name.eq("iat") || name.eq("exp") { continue }
+        members.push(json.member(name, given.at(i).value.clone()))
+      }
+    }
+    _ => {}
+  }
+  let now = now_s()
+  members.push(json.member("iat", json.Value.Int(now)))
+  members.push(json.member("exp", json.Value.Int(now + lifetime_s)))
+  let header = url_encode("{{\"alg\":\"HS256\",\"typ\":\"JWT\"}}")
+  let body = url_encode(json.to_string(json.object(move members)))
+  let signed = "{header}.{body}"
+  return "{signed}.{signature(key, signed)}"
+}
+
+/// The claims of a token signed with `key` that has not expired. The signature is checked first; a token that
+/// names another algorithm (such as "none") or has no `exp` is refused.
+pub fn decode(token: view String, key: view String) -> Result<json.Value, String> {
+  let parts = token.split(".")
+  if parts.len() != 3 { return Err("not a token") }
+  let header_text = String.from(parts.at(0))
+  let body_text = String.from(parts.at(1))
+  let given = String.from(parts.at(2))
+  if !crypto.constant_time_eq(signature(key, "{header_text}.{body_text}"), given) { return Err("bad signature") }
+  let header = match url_decode(header_text) {
+    Some(text) => { move text }
+    None => { return Err("not a token") }
+  }
+  let algorithm = match json.parse(header) {
+    Ok(value) => { json.get_str(value, "alg").unwrap_or(String.new()) }
+    Err(_) => { return Err("not a token") }
+  }
+  if !algorithm.eq("HS256") { return Err("unsupported algorithm") }
+  let body = match url_decode(body_text) {
+    Some(text) => { move text }
+    None => { return Err("not a token") }
+  }
+  let claims = match json.parse(body) {
+    Ok(value) => { move value }
+    Err(_) => { return Err("not a token") }
+  }
+  let expires = match json.get_int(claims, "exp") {
+    Some(value) => { value }
+    None => { return Err("the token has no expiry") }
+  }
+  let now = now_s()
+  if expires <= now { return Err("the token has expired") }
+  match json.get_int(claims, "nbf") {
+    Some(value) => { if value > now { return Err("the token is not valid yet") } }
+    None => {}
+  }
+  return Ok(move claims)
+}

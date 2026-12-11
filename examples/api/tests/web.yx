@@ -1,0 +1,100 @@
+import api
+import yoke
+import yoke.jwt
+import yoke.testing
+import std.json
+import std.http.server
+
+const KEY: Text = "test only: a token key of thirty-two b"
+
+fn start() -> testing.Client<api.Api> {
+  let service = api.api(String.from(KEY), 60, 1000)
+  assert(service.add_user("ada", "ada's password"))
+  assert(service.add_user("bo", "bo's password!"))
+  assert(!service.add_user("ada", "another one"))
+  var cfg = yoke.configure("test only: a session key of thirty-two")
+  cfg.csrf = true
+  return testing.client(move service, move cfg)
+}
+
+fn object(key: Text, value: view String) -> json.Value {
+  var item = json.record()
+  item.put_str(String.from(key), value)
+  return item.value()
+}
+
+fn login(client: mut testing.Client<api.Api>, name: view String, password: view String) -> server.Response {
+  var item = json.record()
+  item.put_str("username", name)
+  item.put_str("password", password)
+  return client.post_json("/api/v1/token", item.value())
+}
+
+fn bearer(client: mut testing.Client<api.Api>, name: view String, password: view String) -> List<(String, String)> {
+  let answer = login(client, name, password)
+  assert(answer.status == 200)
+  let parsed = json.parse(answer.body).unwrap()
+  let token = json.get_str(parsed, "access_token").unwrap()
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("Authorization"), "Bearer {token}"))
+  return move headers
+}
+
+fn send(client: mut testing.Client<api.Api>, method: Text, target: Text, headers: view List<(String, String)>, body: Text) -> server.Response {
+  return client.request_with(String.from(method), String.from(target), headers, "application/json", String.from(body))
+}
+
+test "a token is given for the right password only" {
+  var client = start()
+  assert(login(client, "ada", "wrong").status == 401)
+  assert(login(client, "eve", "ada's password").status == 401)
+  assert(client.get("/api/v1/tasks").status == 401)
+  let ada = bearer(client, "ada", "ada's password")
+  assert(send(client, "GET", "/api/v1/tasks", ada, "").body.eq("[]"))
+}
+
+test "forged and expired tokens are refused" {
+  var client = start()
+  var claims = json.record()
+  claims.put_str("sub", "ada")
+  let forged = jwt.encode(claims.value(), "some other key, also thirty-two bytes", 60)
+  let expired = jwt.encode(claims.value(), String.from(KEY), -1)
+  let good = jwt.encode(claims.value(), String.from(KEY), 60)
+  var parts = List<String>.new()
+  let split = good.split(".")
+  for i in 0..split.len() { parts.push(String.from(split.at(i))) }
+  // the header of a token that claims to need no signature
+  let unsigned = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.{parts.at(1)}."
+  for token in [move forged, move expired, move unsigned, String.from("nonsense")] {
+    var headers = List<(String, String)>.new()
+    headers.push((String.from("Authorization"), "Bearer {token}"))
+    assert(send(client, "GET", "/api/v1/tasks", headers, "").status == 401)
+  }
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("Authorization"), "Bearer {good}"))
+  assert(send(client, "GET", "/api/v1/tasks", headers, "").status == 200)
+  assert(jwt.decode(good, String.from(KEY)).is_ok())
+}
+
+test "tasks are created, changed and deleted by their owner alone" {
+  var client = start()
+  let ada = bearer(client, "ada", "ada's password")
+  let bo = bearer(client, "bo", "bo's password!")
+  let made = send(client, "POST", "/api/v1/tasks", ada, "{{\"title\":\"write tests\"}}")
+  assert(made.status == 201)
+  assert(testing.header(made, "Location").eq("/api/v1/tasks/1"))
+  assert(send(client, "POST", "/api/v1/tasks", ada, "{{\"title\":\"  \"}}").status == 422)
+  assert(send(client, "POST", "/api/v1/tasks", ada, "not json").status == 400)
+  assert(send(client, "GET", "/api/v1/tasks/1", bo, "").status == 404)
+  assert(send(client, "DELETE", "/api/v1/tasks/1", bo, "").status == 404)
+  let changed = send(client, "PATCH", "/api/v1/tasks/1", ada, "{{\"done\":true}}")
+  assert(changed.status == 200 && changed.body.contains("\"done\":true"))
+  let events = send(client, "GET", "/api/v1/tasks/events?seconds=0", ada, "")
+  assert(events.status == 200)
+  assert(testing.header(events, "Content-Type").eq("text/event-stream"))
+  assert(events.body.starts_with("event: tasks\ndata: [{{\"id\":1"))
+  assert(send(client, "DELETE", "/api/v1/tasks/1", ada, "").status == 204)
+  assert(send(client, "GET", "/api/v1/tasks", ada, "").body.eq("[]"))
+  let missing = client.get("/nowhere")
+  assert(missing.status == 404 && missing.body.contains("error"))
+}

@@ -1,0 +1,48 @@
+// `yerux run src/main.yx -- serve PORT` with API_TOKEN_KEY, API_SESSION_KEY and API_PASSWORD set; with no
+// arguments, a tour in the process.
+import api
+import yoke
+import yoke.testing
+import std.env
+import std.json
+
+fn serve(port: Int) -> Int {
+  let key = env.get("API_TOKEN_KEY").unwrap_or(String.new())
+  let session = env.get("API_SESSION_KEY").unwrap_or(String.new())
+  let password = env.get("API_PASSWORD").unwrap_or(String.new())
+  if key.len() < 32 || session.len() < 32 || password.len() < 8 {
+    print("set API_TOKEN_KEY and API_SESSION_KEY (32 bytes or more) and API_PASSWORD (8 or more)")
+    return 2
+  }
+  let service = api.api(key, 3600, 600000)
+  if !service.add_user("demo", password) { return 1 }
+  return yoke.run(move service, yoke.configure(session), port)
+}
+
+fn tour() -> Int {
+  let service = api.api("tour only: a token key of thirty-two b", 60, 1000)
+  if !service.add_user("demo", "tour password") { return 1 }
+  var client = testing.client(move service, yoke.configure("tour only: a session key of thirty-two"))
+  var login = json.record()
+  login.put_str("username", "demo")
+  login.put_str("password", "tour password")
+  let answer = client.post_json("/api/v1/token", login.value())
+  print("POST /api/v1/token -> {answer.status}")
+  let refused = client.get("/api/v1/tasks")
+  print("GET /api/v1/tasks without a token -> {refused.status} {refused.body}")
+  return 0
+}
+
+fn main() {
+  let args = env.args()
+  var port = 0
+  var status = 2
+  if args.len() == 1 {
+    status = tour()
+  } else if args.len() == 3 && args.at(1).eq("serve") && args.at(2).parse_int(port) && port > 0 && port <= 65535 {
+    status = serve(port)
+  } else {
+    print("usage: yerux run src/main.yx [-- serve PORT]")
+  }
+  if status != 0 { env.exit(status) }
+}

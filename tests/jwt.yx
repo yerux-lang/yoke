@@ -1,0 +1,27 @@
+// The signature is the one other libraries compute; what is not signed or has expired is refused.
+import jwt
+import std.json
+
+test "a token of another implementation verifies up to its claims" {
+  // the sample of jwt.io: right signature, but no expiry, which this module requires
+  let sample = String.from("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c")
+  let problem = match jwt.decode(sample, "your-256-bit-secret") {
+    Ok(_) => { String.new() }
+    Err(why) => { why.clone() }
+  }
+  assert_eq(problem, String.from("the token has no expiry"))
+  assert(jwt.decode(sample, "another secret").is_err())
+}
+
+test "claims come back and cannot be changed" {
+  var claims = json.record()
+  claims.put_str("sub", "ada")
+  claims.put_int("exp", 1)
+  let token = jwt.encode(claims.value(), "k1", 60)
+  let read = jwt.decode(token, "k1").unwrap()
+  assert(json.get_str(read, "sub").unwrap().eq("ada"))
+  assert(jwt.decode(token, "k2").is_err())
+  assert(jwt.decode("{token}x", "k1").is_err())
+  assert(jwt.decode("a.b.c", "k1").is_err())
+  assert(jwt.decode("", "k1").is_err())
+}
