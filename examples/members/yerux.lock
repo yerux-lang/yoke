@@ -14,35 +14,35 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "1.0.0-rc2"
+version = "1.0.0"
 kind = "path"
 source = "../.."
 dependencies = []
 
 [[package]]
 name = "yoke_cors"
-version = "1.0.0-rc1"
+version = "1.0.0"
 kind = "path"
 source = "../../extensions/yoke_cors"
 dependencies = ["yoke"]
 
 [[package]]
 name = "yoke_limiter"
-version = "1.0.0-rc1"
+version = "1.0.0"
 kind = "path"
 source = "../../extensions/yoke_limiter"
 dependencies = ["yoke"]
 
 [[package]]
 name = "yoke_login"
-version = "1.0.0-rc1"
+version = "1.0.0"
 kind = "path"
 source = "../../extensions/yoke_login"
 dependencies = ["yoke"]
 
 [[package]]
 name = "yoke_sql"
-version = "1.0.0-rc1"
+version = "1.0.0"
 kind = "path"
 source = "../../extensions/yoke_sql"
 dependencies = [
@@ -52,15 +52,16 @@ dependencies = [
 
 [[package]]
 name = "yoke_wtf"
-version = "1.0.0-rc1"
+version = "1.0.0"
 kind = "path"
 source = "../../extensions/yoke_wtf"
 dependencies = ["yoke"]
 
 [[package]]
 name = "yurt"
-version = "1.0.0-rc1"
+version = "1.0.0"
 kind = "git"
 source = "https://github.com/yerux-lang/yurt.git"
-rev = "39c369df2d1e9198a85611bb69ea0dee4c21f3eb"
+tag = "v1.0.0"
+rev = "97ae8244be45b711a64a1e97b872f2883dc93c96"
 dependencies = []

@@ -1,6 +1,6 @@
 [package]
 name = "tracker"
-version = "1.0.0-rc1"
+version = "1.0.0"
 
 [dependencies]
 yoke = { path = "../.." }
@@ -12,4 +12,4 @@ yoke_login = { path = "../../extensions/yoke_login" }
 yoke_mail = { path = "../../extensions/yoke_mail" }
 yoke_sql = { path = "../../extensions/yoke_sql" }
 yoke_wtf = { path = "../../extensions/yoke_wtf" }
-yurt = { git = "https://github.com/yerux-lang/yurt.git" }
+yurt = { git = "https://github.com/yerux-lang/yurt.git", tag = "v1.0.0" }

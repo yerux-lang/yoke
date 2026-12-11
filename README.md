@@ -4,11 +4,11 @@ A web microframework over `std.http.server`, in the style of Flask. Install Yeru
 
 [Deploying](docs/DEPLOY.md) · [API](docs/API.txt) · [Stability](docs/STABILITY.md) ·
 [Migrating to 1.0](docs/MIGRATION.md) · [Benchmarks](docs/BENCHMARKS.md) ·
-[Tracker](examples/tracker/README.md), the large example. Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
+[Tracker](examples/tracker/README.md), the large example. Add the pinned release to your manifest. Run `yerux lock` in your app before running it.
 
 ```toml
 [dependencies]
-yoke = { path = "../yoke" }
+yoke = { git = "https://github.com/yerux-lang/yoke.git", tag = "v1.0.0" }
 ```
 
 ```yerux

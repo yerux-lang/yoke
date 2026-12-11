@@ -20,7 +20,7 @@ version = "0.1.0"
 [dependencies]
 yoke = { path = "../.." }
 yoke_sql = { path = "../../extensions/yoke_sql" }
-yurt = { git = "https://github.com/yerux-lang/yurt.git" }
+yurt = { git = "https://github.com/yerux-lang/yurt.git", tag = "v1.0.0" }
 ```
 
 An application in Yoke is a **value**: what all requests share. Here it is the database.

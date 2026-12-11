@@ -1,13 +1,11 @@
 # Changelog
 
-## 1.0.0-rc2
+## 1.0.0
+
+Requires Yerux 2.1.2 or newer. See [Migrating to 1.0](docs/MIGRATION.md).
 
 - Reject malformed URL parameter declarations with a template error and match form media types exactly.
 - Add seeded properties for templates, signed sessions and routes with queries.
-
-## 1.0.0-rc1
-
-Release candidate. Needs Yerux 2.1.2 or newer. See [Migrating to 1.0](docs/MIGRATION.md).
 
 - The public API, extensions included, is listed in `docs/API.txt`, checked by `check.sh`; stability policy in
   `docs/STABILITY.md`.
@@ -18,7 +16,6 @@ Release candidate. Needs Yerux 2.1.2 or newer. See [Migrating to 1.0](docs/MIGRA
 - Guides: deploying, migrating, benchmarks (`bench/`).
 - Large example `tracker`.
 - Upgrade test: a session signed by 0.9.0 is read.
-- Extensions are 1.0.0-rc1 too.
 
 ## 0.9.0
 
