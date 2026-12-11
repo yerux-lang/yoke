@@ -98,18 +98,65 @@ Run `bash check.sh` from the package root for all of them.
 - The server listens on loopback. The library omits a reloader and debugger. The blog ships its own CLI and keeps
   accounts and posts in memory.
 
+## Blueprints and hooks
+
+```yerux
+app.register_blueprint("/api", "api", |api| {
+  api.register_blueprint("/v1", "v1", |v1| {
+    v1.before_blueprint_request(require_token)
+    v1.blueprint_errorhandler(401, as_json)
+    v1.get("/tasks", "tasks", list_tasks)        // endpoint "api.v1.tasks"
+  })
+})
+```
+
+Before a view run the application's `before_request` hooks and then each blueprint's, from the outermost in.
+After it, `c.after_this_request` changes, then the `after_blueprint_request` hooks from the innermost out and
+the application's last; `teardown` hooks follow the same order. Hooks of one level run in the order added
+before the view and in reverse after it. The error handler of the closest blueprint wins.
+
+## Streaming
+
+```yerux
+fn ticks(self: view Site, c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
+  let _ = out.start(200, "text/event-stream")
+  while out.open() {
+    if !out.event("tick", "now") { break }
+    time.sleep_ms(1000)
+  }
+  return Ok(true)
+}
+
+app.stream("/ticks", "ticks", ticks)
+```
+
+A stream is a GET. The request hooks run first, so the same checks protect it, but a streamed answer carries
+only a status and a content type: no cookies, no session changes, no other headers (a hook's redirect would
+lose its `Location`, so abort with 401 instead). Each open stream holds one of the server's workers.
+
+## Testing sessions and tokens
+
+```yerux
+client.session_transaction(|session| session.set("user", "ada"))
+let page = client.get("/profile")
+let who = client.session_value("user")
+```
+
+`yoke.jwt.encode(claims, key, seconds)` and `decode(token, key)` make and check HS256 tokens; see
+[examples/api](examples/api/README.md).
+
 ## Coverage against Flask
 
 | Area | Covered | Pending |
 |---|---|---|
-| Routing | verbs, `int`/`float`/`uuid`/`path` converters, blueprints, `OPTIONS` | strict slashes, host and subdomain rules, custom converters, `url_defaults`, `url_value_preprocessor`, `_external` and `_anchor` URLs |
-| Views | functions, view classes, error handlers, before/after/teardown hooks | `after_this_request`, streaming |
+| Routing | verbs, `int`/`float`/`uuid`/`path` converters, nested blueprints, `url_value_preprocessor`, `OPTIONS` | strict slashes, host and subdomain rules, custom converters, `url_defaults`, `_external` and `_anchor` URLs |
+| Views | functions, view classes, error handlers (also per blueprint), before/after/teardown hooks, `after_this_request`, streaming and server-sent events | async views, headers on streamed answers |
 | Request and response | args, form, files, JSON, headers, cookies, downloads | remote address, host, trusted hosts, proxy headers |
 | Templates | inheritance, include, macros, filters, context processors | arithmetic, `call` blocks, custom filters and globals, `render_template_string` |
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
 | Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |
 | Command line | `run`, `routes`, custom commands | `shell`, `.env` files, reloader, debugger |
 | Extending | blueprints, signals, logging | extension protocol |
-| Testing | client with cookies and headers | session transactions, CLI runner |
-| Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API) | JavaScript fetch, background tasks |
+| Testing | client with cookies and headers, session transactions | CLI runner |
+| Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API), api (REST with JWT) | JavaScript fetch, background tasks |
 | Docs | this README, example READMEs | tutorial, deployment and pattern guides |

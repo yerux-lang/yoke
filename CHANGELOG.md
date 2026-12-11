@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0
+
+- Streaming: `app.stream` for server-sent events and long downloads, with `yoke.Stream`.
+- Blueprints have their own `after_blueprint_request`, `teardown_blueprint_request`, `blueprint_errorhandler`
+  and `blueprint_context_processor`; blueprint hooks run by depth, outer first before the view and last after it.
+- `c.after_this_request`, `app.url_value_preprocessor`, `c.blueprint()` and `url_for(".name")`.
+- Testing: `client.session_transaction` and `client.session_value`.
+- `yoke.jwt`: tokens signed with HS256. Example `api`: a REST API with bearer tokens and an event stream.
+- Changed: `after_request` and `teardown_request` hooks now run in the reverse of the order they were added,
+  as in Flask.
+
 ## 0.5.0
 
 - `yoke.jsonify`, `jsonify_status`, `make_response`, `redirect_with` and `abort_json`; `c.is_json` and
