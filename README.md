@@ -1,6 +1,6 @@
 # Yoke
 
-A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.1.0 or newer. New here? Read [Getting started](docs/getting-started.md) and the [Cookbook](docs/cookbook.md). Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.1.2 or newer. New here? Read [Getting started](docs/getting-started.md) and the [Cookbook](docs/cookbook.md). Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
 
 ```toml
 [dependencies]

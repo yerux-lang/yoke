@@ -2,7 +2,7 @@
 
 ## 0.8.0
 
-Needs Yerux 2.1.0 or newer.
+Needs Yerux 2.1.2 or newer (2.1.0 and 2.1.1 have HTTP server bugs).
 
 - `app.sock(rule, endpoint, view)`: WebSocket routes, as Flask-Sock; `yoke.rooms`; `Config.max_sockets`.
 - `yoke.serve_on(app, cfg, listener, stop)` and `testing.live(app, cfg, visit)` to test over a real socket.

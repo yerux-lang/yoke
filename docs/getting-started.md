@@ -4,7 +4,7 @@ A guest book in a few minutes. The finished program is [examples/start](../examp
 
 ## 1. A project
 
-Install Yerux 2.1.0 or newer, clone Yoke beside your program, and create the project:
+Install Yerux 2.1.2 or newer, clone Yoke beside your program, and create the project:
 
 ```sh
 git clone https://github.com/yerux-lang/yoke.git
