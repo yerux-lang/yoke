@@ -1,0 +1,47 @@
+import yoke
+import yoke.testing
+import yoke_babel
+import std.json
+
+pub struct Site { texts: Shared<yoke_babel.Babel> }
+
+fn greet(site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let hello = site.texts.get().gettext(c, "hello")
+  let files = site.texts.get().ngettext(c, "files", c.view_int("n"))
+  let number = site.texts.get().number(c, 1234567)
+  let date = site.texts.get().date(c, 1796981400)
+  return Ok(yoke.text("{hello} {files} {number} {date}"))
+}
+
+fn choose(site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  if !site.texts.get().choose(c, c.view_arg("language")) { return Err(yoke.abort(404)) }
+  return Ok(yoke.text("ok"))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/<int:n>", "greet", greet)
+    app.get("/language/<language>", "choose", choose)
+  }
+}
+
+fn site() -> Site {
+  var babel = yoke_babel.babel("en")
+  let _ = babel.load("en", "{{\"hello\": \"Hello\", \"files.one\": \"{{count}} file\", \"files.other\": \"{{count}} files\"}}").unwrap()
+  let _ = babel.load("es", "{{\"hello\": \"Hola\", \"files.one\": \"{{count}} archivo\", \"files.other\": \"{{count}} archivos\"}}").unwrap()
+  return Site { texts: Shared.new(move babel) }
+}
+
+test "the language follows the browser, then the choice of the visitor" {
+  var client = testing.client(site(), yoke.configure("a secret only for the tests, 32 bytes"))
+  let english = client.get("/1")
+  assert(english.body.eq("Hello 1 file 1,234,567 12/11/2026"))
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("Accept-Language"), String.from("fr, es-CO;q=0.8")))
+  let spanish = client.request_with("GET", "/2", headers, "", "")
+  assert(spanish.body.eq("Hola 2 archivos 1.234.567 11/12/2026"))
+  assert_eq(client.get("/language/xx").status, 404)
+  assert_eq(client.get("/language/es").status, 200)
+  let chosen = client.get("/1")
+  assert(chosen.body.starts_with("Hola"))
+}

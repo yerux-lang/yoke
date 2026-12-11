@@ -1,6 +1,6 @@
 # Yoke
 
-A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.1.2 or newer. New here? Read [Getting started](docs/getting-started.md) and the [Cookbook](docs/cookbook.md). Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.1.2 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand. Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
 
 ```toml
 [dependencies]
@@ -178,6 +178,9 @@ Each is a package in [extensions/](extensions); an application calls its `init` 
 | [yoke_cors](extensions/yoke_cors) | Flask-CORS | allowed origins, preflights, credentials |
 | [yoke_limiter](extensions/yoke_limiter) | Flask-Limiter | requests per key and window, 429 with `Retry-After` |
 | [yoke_sql](extensions/yoke_sql) | Flask-SQLAlchemy | models, migrations, transactions and queries on [Yurt](https://github.com/yerux-lang/yurt)'s engine, `get_or_404`, cursor pages |
+| [yoke_caching](extensions/yoke_caching) | Flask-Caching | `get`/`set`/`remember` with expiry, `page` for anonymous visitors |
+| [yoke_mail](extensions/yoke_mail) | Flask-Mail | `send`, `send_template`, SMTP relay, console, files, an outbox for tests |
+| [yoke_babel](extensions/yoke_babel) | Flask-Babel | `gettext`, `ngettext`, the visitor's language, numbers and dates |
 
 ```toml
 [dependencies]
@@ -186,7 +189,21 @@ yoke_login = { path = "../yoke/extensions/yoke_login" }
 ```
 
 Yerux takes a git dependency from the root of a repository, so for now the extensions are used from a checkout
-of this one. [examples/members](examples/members) uses all five.
+of this one. [examples/members](examples/members) uses the first five.
+
+## Application factory
+
+An application is a value, so a factory is a function that makes it from what it depends on:
+
+```
+pub fn create_app(data: yoke_sql.Db) -> Result<state.Flaskr, String> {
+  let _ = data.migrate(schema.plan())?
+  return Ok(state.Flaskr { data: move data })
+}
+```
+
+`yoke.Config` is made apart (`from_environment`, `from_env`), so production, development and tests give the
+factory different things. See the [tutorial](docs/tutorial/01-factory.md).
 
 ## Coverage against Flask
 
@@ -199,9 +216,9 @@ of this one. [examples/members](examples/members) uses all five.
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
 | Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |
 | Command line | `run`, `routes`, custom commands | `shell`, `.env` files, reloader, debugger |
-| Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database with `db` commands | a registry of extensions, installing one from this repository by git |
+| Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database with `db` commands, cache, mail, translations | a registry of extensions, installing one from this repository by git |
 | Testing | client with cookies and headers, session transactions | CLI runner |
-| Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions), start, chat (WebSocket), cookbook | JavaScript fetch, background tasks |
-| Docs | this README, getting started, cookbook, example READMEs | deployment guide |
+| Examples | hello, checks, todo, blog, flaskr (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions), start, chat (WebSocket), cookbook | JavaScript fetch, background tasks |
+| Docs | this README, getting started, tutorial, testing guide, cookbook, example READMEs | deployment guide |
 
 See the [security policy](SECURITY.md) for deployment assumptions and private reporting.

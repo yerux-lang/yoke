@@ -1,0 +1,7 @@
+[package]
+name = "yoke_caching"
+version = "0.1.0"
+
+[dependencies]
+yoke = { path = "../.." }
+yurt = { git = "https://github.com/yerux-lang/yurt.git" }

@@ -1,0 +1,4 @@
+// What every request shares.
+import yoke_sql
+
+pub struct Flaskr { data: yoke_sql.Db }

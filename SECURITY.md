@@ -28,3 +28,10 @@ application owns its business authorization and any access to shared storage.
   limit appropriate to the site and enforce concurrency and connection limits at the edge. Disable proxy caching for personalized streams.
 - WebSocket routes refuse other origins. Request hooks run after the handshake and close the connection with
   1008 when they refuse; the session is read when it opens and not again.
+
+## Extensions with state
+
+- `yoke_caching.page` skips visitors with a session and answers that set a cookie. A page that depends on
+  other headers or cookies (a token, the language) must not be cached with it, or must key on them.
+- `yoke_mail` speaks SMTP without TLS or authentication: point it only at a relay on a trusted network.
+- `yoke_babel` takes the language only from the catalogues the application loaded.

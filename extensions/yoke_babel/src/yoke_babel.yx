@@ -1,0 +1,137 @@
+// Translations and local formats, as Flask-Babel, on the catalogues of Yurt. Put a `Babel` in the
+// application's state. A catalogue is a JSON object of key and text per language.
+import yoke
+import yurt.i18n
+import std.fs
+import std.json
+import std.path
+import std.time
+
+/// The session value that holds the language a visitor chose.
+const CHOSEN: Text = "_locale"
+
+pub struct Babel { catalog: i18n.Catalog, languages: List<String> }
+
+/// `fallback` is used when the visitor asks for no language the application has.
+pub fn babel(fallback: view String) -> Babel {
+  var languages = List<String>.new()
+  languages.push(fallback.clone())
+  return Babel { catalog: i18n.catalog(fallback), languages: move languages }
+}
+
+fn separators(language: view String) -> (String, String) {
+  if language.starts_with("es") || language.starts_with("de") || language.starts_with("pt") { return (String.from("."), String.from(",")) }
+  if language.starts_with("fr") { return (String.from(" "), String.from(",")) }
+  return (String.from(","), String.from("."))
+}
+
+fn two(value: Int) -> String {
+  if value < 10 { return "0{value}" }
+  return "{value}"
+}
+
+/// 1234567 is "1,234,567" in English and "1.234.567" in Spanish.
+pub fn number_in(language: view String, value: Int) -> String {
+  let marks = separators(language)
+  var digits = "{value}"
+  var sign = String.new()
+  if digits.starts_with("-") {
+    sign.push_str("-")
+    digits = digits.slice(1, digits.len())
+  }
+  var out = String.new()
+  for i in 0..digits.len() {
+    if i > 0 && (digits.len() - i) % 3 == 0 { out.push_str(marks.0) }
+    out.push_byte(digits.byte(i))
+  }
+  sign.push_str(out)
+  return move sign
+}
+
+/// The day of `seconds` since 1970 (UTC), as the language writes it: 12/31/2026 in `en`, 31.12.2026 in `de`,
+/// 31/12/2026 in `es`, `fr` and `pt`, and 2026-12-31 otherwise.
+pub fn date_in(language: view String, seconds: Int) -> String {
+  let at = time.utc_from_unix(seconds)
+  if language.eq("en") || language.starts_with("en-US") { return "{two(at.month)}/{two(at.day)}/{at.year}" }
+  if language.starts_with("de") { return "{two(at.day)}.{two(at.month)}.{at.year}" }
+  if language.starts_with("es") || language.starts_with("fr") || language.starts_with("pt") || language.starts_with("en") { return "{two(at.day)}/{two(at.month)}/{at.year}" }
+  return "{at.year}-{two(at.month)}-{two(at.day)}"
+}
+
+impl Babel {
+  fn add(mut self, language: view String, key: view String, text: view String) {
+    if !self.languages.contains(language) { self.languages.push(language.clone()) }
+    self.catalog.add(language, key, text)
+  }
+
+  /// A JSON object of key and text.
+  fn load(mut self, language: view String, source: view String) -> Result<Bool, String> {
+    if !self.languages.contains(language) { self.languages.push(language.clone()) }
+    return self.catalog.load(language, source)
+  }
+
+  /// Every `<language>.json` of `directory`; how many.
+  fn load_directory(mut self, directory: view String) -> Result<Int, String> {
+    let entries = fs.read_dir_entries(directory).map_err(|problem| problem.message.clone())?
+    var loaded = 0
+    for i in 0..entries.len() {
+      let name = entries.at(i).name.clone()
+      if !name.ends_with(".json") { continue }
+      let source = fs.read_to_string(path.join(directory, name)).map_err(|problem| problem.message.clone())?
+      let _ = self.load(name.slice(0, name.len() - 5), source)?
+      loaded = loaded + 1
+    }
+    return Ok(loaded)
+  }
+
+  /// The language of this request: the one chosen with `choose`, else `?lang=`, else `Accept-Language`.
+  fn locale(view self, c: view yoke.Context) -> String {
+    match c.session_get(String.from(CHOSEN)) {
+      Some(found) => { if self.languages.contains(found) { return move found } }
+      None => {}
+    }
+    match c.arg(String.from("lang")) {
+      Some(found) => { if self.languages.contains(found) { return move found } }
+      None => {}
+    }
+    return self.catalog.negotiate(c.header("accept-language").unwrap_or(String.new()))
+  }
+
+  /// Remember the visitor's choice; false for a language the application does not have.
+  fn choose(view self, c: mut yoke.Context, language: view String) -> Bool {
+    if !self.languages.contains(language) { return false }
+    c.session_set(String.from(CHOSEN), language)
+    return true
+  }
+
+  /// The text of `key` for this request. Templates escape it when they write it.
+  fn gettext(view self, c: view yoke.Context, key: view String) -> String {
+    return self.catalog.text(self.locale(c), key)
+  }
+
+  /// `gettext` with each `{{name}}` of the text replaced.
+  fn format(view self, c: view yoke.Context, key: view String, values: view List<(String, String)>) -> String {
+    return self.catalog.format(self.locale(c), key, values)
+  }
+
+  /// `<key>.one` for 1 and `<key>.other` otherwise, with `{{count}}` replaced.
+  fn ngettext(view self, c: view yoke.Context, key: view String, count: Int) -> String {
+    return self.catalog.plural(self.locale(c), key, count)
+  }
+
+  /// The texts of `keys` as an object, for a template: `data.put("t", babel.texts(c, keys))`, then
+  /// `{{{{ t.hello }}}}`.
+  fn texts(view self, c: view yoke.Context, keys: view [Text]) -> json.Value {
+    let language = self.locale(c)
+    var record = json.record()
+    for i in 0..keys.len() {
+      let key = String.from(keys.at(i))
+      record.put_str(key, self.catalog.text(language, key))
+    }
+    return record.value()
+  }
+
+  fn number(view self, c: view yoke.Context, value: Int) -> String { return number_in(self.locale(c), value) }
+
+  fn date(view self, c: view yoke.Context, seconds: Int) -> String { return date_in(self.locale(c), seconds) }
+}

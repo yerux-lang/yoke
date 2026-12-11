@@ -1,0 +1,8 @@
+[package]
+name = "flaskr"
+version = "0.1.0"
+
+[dependencies]
+yoke = { path = "../.." }
+yoke_sql = { path = "../../extensions/yoke_sql" }
+yurt = { git = "https://github.com/yerux-lang/yurt.git" }

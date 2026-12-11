@@ -1,0 +1,86 @@
+import factory
+import state
+import yoke
+import yoke_sql
+import yoke.testing
+import yurt.db
+
+const SECRET: Text = "a secret used only by the tests of flaskr"
+
+// each test has its own database in memory, with cheap password hashes
+fn client(data: view db.Database) -> testing.Client<state.Flaskr> {
+  let app = factory.create_app(yoke_sql.from(data)).unwrap()
+  return testing.client(move app, factory.config(SECRET))
+}
+
+// get the page of a form, then post the fields with its CSRF token
+fn submit(client: mut testing.Client<state.Flaskr>, form: view String, target: view String, fields: view List<(String, String)>) -> yoke.Response {
+  let _ = client.get(form)
+  var sent = List<(String, String)>.new()
+  sent.push((String.from("csrf_token"), client.session_value("_csrf").unwrap_or(String.new())))
+  for i in 0..fields.len() { sent.push((fields.at(i).0.clone(), fields.at(i).1.clone())) }
+  return client.post_form(target, sent)
+}
+
+fn pairs(first: view String, one: view String, second: view String, two: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push((first.clone(), one.clone()))
+  out.push((second.clone(), two.clone()))
+  return move out
+}
+
+fn sign_up(client: mut testing.Client<state.Flaskr>, name: view String) {
+  let who = pairs("username", name, "password", "a long password")
+  assert_eq(submit(client, "/auth/register", "/auth/register", who).status, 302)
+  assert_eq(submit(client, "/auth/login", "/auth/login", who).status, 302)
+}
+
+test "register, log in and log out" {
+  let data = db.test_database()
+  var client = client(data)
+  sign_up(client, "ada")
+  assert_eq(data.count("user"), 1)
+  let home = client.get("/")
+  assert(home.body.contains("<span>ada</span>"))
+  let again = submit(client, "/auth/register", "/auth/register", pairs("username", "ada", "password", "another password"))
+  assert(again.body.contains("Choose a free username"))
+  let wrong = submit(client, "/auth/login", "/auth/login", pairs("username", "ada", "password", "not the password"))
+  assert(wrong.body.contains("Incorrect username or password."))
+}
+
+test "writing needs a session and a token" {
+  let data = db.test_database()
+  var client = client(data)
+  let refused = client.get("/create")
+  assert_eq(refused.status, 302)
+  assert(testing.header(refused, "Location").eq("/auth/login"))
+  sign_up(client, "ada")
+  let forged = client.post_form("/create", pairs("title", "x", "body", "y"))
+  assert_eq(forged.status, 403)
+  assert_eq(data.count("post"), 0)
+}
+
+test "an author creates, edits and deletes a post; others cannot" {
+  let data = db.test_database()
+  var ada = client(data)
+  sign_up(ada, "ada")
+  let empty = submit(ada, "/create", "/create", pairs("title", "", "body", "text"))
+  assert(empty.body.contains("Title is required."))
+  assert_eq(submit(ada, "/create", "/create", pairs("title", "<First>", "body", "text")).status, 302)
+  let list = ada.get("/")
+  assert(list.body.contains("&lt;First&gt;") && list.body.contains("by ada") && list.body.contains("href=\"/1/update\""))
+
+  var eve = client(data)
+  sign_up(eve, "eve")
+  assert_eq(eve.get("/1/update").status, 403)
+  assert_eq(eve.get("/9/update").status, 404)
+  let seen = eve.get("/")
+  assert(!seen.body.contains("href=\"/1/update\""))
+
+  assert_eq(submit(ada, "/1/update", "/1/update", pairs("title", "Second", "body", "new")).status, 302)
+  let changed = data.get("post", 1).unwrap()
+  assert(changed.text("title").eq("Second"))
+  let none = List<(String, String)>.new()
+  assert_eq(submit(ada, "/1/update", "/1/delete", none).status, 302)
+  assert_eq(data.count("post"), 0)
+}

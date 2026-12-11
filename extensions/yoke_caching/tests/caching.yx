@@ -1,0 +1,60 @@
+import yoke
+import yoke.testing
+import yoke_caching
+
+pub struct Site { cache: yoke_caching.Caching, hits: Shared<Locked<Int>> }
+
+fn count(site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return site.cache.page(c, 60, |c| {
+    let seen = site.hits.get().with(|n| {
+      n = n + 1
+      return n
+    })
+    return Ok(yoke.text("{seen} {c.arg(String.from("n")).unwrap_or(String.new())}"))
+  })
+}
+
+fn enter(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_set("user", "ada")
+  return Ok(yoke.text("in"))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/", "count", count)
+    app.get("/enter", "enter", enter)
+  }
+}
+
+fn site() -> Site {
+  return Site { cache: yoke_caching.memory(10, 60), hits: Shared.new(Locked.new(0)) }
+}
+
+test "an anonymous page is computed once per query" {
+  var client = testing.client(site(), yoke.configure("a secret only for the tests, 32 bytes"))
+  let first = client.get("/")
+  let again = client.get("/")
+  assert(first.body.eq("1 ") && again.body.eq("1 "))
+  let other = client.get("/?n=x")
+  assert(other.body.eq("2 x"))
+}
+
+test "a visitor with a session is never served from the cache" {
+  var client = testing.client(site(), yoke.configure("a secret only for the tests, 32 bytes"))
+  let anonymous = client.get("/")
+  assert(anonymous.body.eq("1 "))
+  let _ = client.get("/enter")
+  let mine = client.get("/")
+  let again = client.get("/")
+  assert(mine.body.eq("2 ") && again.body.eq("3 "))
+}
+
+test "values expire and can be forgotten" {
+  let cache = yoke_caching.memory(10, 60)
+  let first = cache.remember("k", 0, || String.from("one"))
+  let second = cache.remember("k", 0, || String.from("two"))
+  assert(first.eq("one") && second.eq("one"))
+  assert(!cache.add("k", "three", 0))
+  assert(cache.delete("k"))
+  assert(cache.get("k").is_none())
+}

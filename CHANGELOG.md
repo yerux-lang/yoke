@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0
+
+Needs Yerux 2.1.2 or newer.
+
+- Extensions `yoke_caching` (values and anonymous pages with expiry, as Flask-Caching), `yoke_mail` (SMTP,
+  files, console and memory, templates as HTML, as Flask-Mail) and `yoke_babel` (catalogues, plurals, language
+  of the visitor, numbers and dates, as Flask-Babel).
+- Tutorial `docs/tutorial/` (Flaskr, step by step, with the application factory) and the example `flaskr`;
+  its code is checked in CI.
+- Testing guide: `docs/testing.md`.
+
 ## 0.8.0
 
 Needs Yerux 2.1.2 or newer (2.1.0 and 2.1.1 have HTTP server bugs).

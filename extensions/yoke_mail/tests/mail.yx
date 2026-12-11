@@ -1,0 +1,36 @@
+import yoke
+import yoke.testing
+import yoke_mail
+import std.json
+
+pub struct Site { mail: yoke_mail.Mail }
+
+fn invite(site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var data = json.record()
+  data.put_str("name", "<Ada>")
+  let _ = site.mail.send_template(c, "ada@example.org", "Welcome", "Welcome, Ada.", "invite.html", data.value())?
+  return Ok(yoke.text("sent"))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) { app.get("/invite", "invite", invite) }
+}
+
+test "a message with an HTML alternative from a template" {
+  let mail = yoke_mail.memory("site@example.org")
+  var cfg = yoke.configure("a secret only for the tests, 32 bytes")
+  cfg.add_template("invite.html", "<p>Welcome, {{{{ name }}}}.</p>")
+  var client = testing.client(Site { mail: mail.handle() }, move cfg)
+  assert_eq(client.get("/invite").status, 200)
+  let sent = mail.outbox()
+  assert_eq(sent.len(), 1)
+  assert(sent.at(0).contains("To: ada@example.org") && sent.at(0).contains("From: site@example.org"))
+  assert(sent.at(0).contains("<p>Welcome, &lt;Ada&gt;.</p>"))
+}
+
+test "a subject cannot add headers" {
+  let mail = yoke_mail.memory("site@example.org")
+  let message = mail.message("ada@example.org", "hi\r\nBcc: x@example.org", "text")
+  assert(mail.send(message).is_err())
+  assert_eq(mail.outbox().len(), 0)
+}

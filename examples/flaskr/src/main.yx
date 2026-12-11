@@ -1,0 +1,58 @@
+import factory
+import schema
+import yoke
+import yoke_sql
+import yoke.testing
+import yurt.migrations
+import std.env
+
+fn main() { env.exit(run()) }
+
+fn run() -> Int {
+  let args = env.args()
+  if args.len() == 1 { return demonstrate() }
+  let data = match yoke_sql.open("flaskr.db") {
+    Ok(found) => { move found }
+    Err(problem) => { print(problem); return 1 }
+  }
+  // `db upgrade`, `db current`, ... as `flask db`
+  if args.at(1).eq("db") {
+    var rest = List<String>.new()
+    for i in 2..args.len() { rest.push(args.at(i).clone()) }
+    return yoke_sql.manage(data, schema.plan(), migrations.models(), rest)
+  }
+  if args.len() == 3 && args.at(1).eq("run") {
+    var port = 0
+    if !args.at(2).parse_int(port) { print("bad port"); return 2 }
+    let secret = match env.get("FLASKR_SECRET_KEY") {
+      Some(found) => { move found }
+      None => { print("set FLASKR_SECRET_KEY to a secret of at least 32 bytes"); return 2 }
+    }
+    var cfg = factory.config(secret)
+    // YOKE_SECURE_COOKIES=true behind HTTPS, and the other YOKE_* settings
+    match cfg.from_env() {
+      Ok(_) => {}
+      Err(problem) => { print(problem); return 2 }
+    }
+    match factory.create_app(move data) {
+      Ok(app) => { return yoke.run(move app, move cfg, port) }
+      Err(problem) => { print(problem); return 1 }
+    }
+  }
+  print("usage: run PORT | db upgrade | db current | db history | db dump FILE | db restore FILE")
+  return 2
+}
+
+// without arguments: one request on a database in memory
+fn demonstrate() -> Int {
+  match factory.create_app(yoke_sql.memory()) {
+    Ok(app) => {
+      var client = testing.client(move app, factory.config("only for a request made in process, no secret"))
+      let answer = client.get("/")
+      print(answer.body)
+      if answer.status != 200 { return 1 }
+    }
+    Err(problem) => { print(problem); return 1 }
+  }
+  return 0
+}

@@ -1,0 +1,69 @@
+// Outgoing mail for Yoke views, as Flask-Mail, on the mail module of Yurt. Put a `Mail` in the application's
+// state; with `memory` the tests read what was sent from `outbox`.
+import yoke
+import yurt.mail
+import std.env
+import std.json
+
+pub struct Mail { mailer: mail.Mailer, sender: String }
+
+fn on(backend: mail.Backend, sender: view String) -> Mail {
+  return Mail { mailer: mail.mailer(move backend), sender: sender.clone() }
+}
+
+/// Keep messages in memory: for tests (`MAIL_SUPPRESS_SEND`).
+pub fn memory(sender: view String) -> Mail { return on(mail.Backend.Memory, sender) }
+
+/// Print messages: for development.
+pub fn console(sender: view String) -> Mail { return on(mail.Backend.Console, sender) }
+
+/// One `.eml` file per message in `directory`.
+pub fn files(directory: view String, sender: view String) -> Mail { return on(mail.Backend.Files(directory.clone()), sender) }
+
+/// An SMTP relay at an IP address, without TLS or authentication: on the same host or a private network.
+pub fn smtp(address: view String, port: Int, sender: view String) -> Mail { return on(mail.Backend.Smtp(address.clone(), port), sender) }
+
+/// The backend named by `MAIL_SERVER` (an IP address, with `MAIL_PORT`, 25 without it); without `MAIL_SERVER`,
+/// the console.
+pub fn from_env(sender: view String) -> Result<Mail, String> {
+  match env.get("MAIL_SERVER") {
+    Some(address) => {
+      var port = 25
+      match env.get("MAIL_PORT") {
+        Some(text) => { if !text.parse_int(port) || port < 1 || port > 65535 { return Err("MAIL_PORT is a number from 1 to 65535") } }
+        None => {}
+      }
+      return Ok(smtp(address, port, sender))
+    }
+    None => { return Ok(console(sender)) }
+  }
+}
+
+impl Mail {
+  /// Another handle to the same backend and outbox.
+  fn handle(view self) -> Mail { return Mail { mailer: self.mailer.handle(), sender: self.sender.clone() } }
+
+  /// A message from the default sender.
+  fn message(view self, to: view String, subject: view String, text: view String) -> mail.Message {
+    return mail.message(self.sender, to, subject, text)
+  }
+
+  fn send(view self, message: view mail.Message) -> Result<Bool, String> { return self.mailer.send(message) }
+
+  /// Send `text`, with the template `name` as the HTML alternative.
+  fn send_template(view self, c: mut yoke.Context, to: view String, subject: view String, text: view String, name: view String, data: json.Value) -> Result<Bool, yoke.Abort> {
+    var message = self.message(to, subject, text)
+    let page = c.render(name, move data)?
+    message.html = page.body.clone()
+    match self.mailer.send(message) {
+      Ok(_) => { return Ok(true) }
+      Err(why) => {
+        c.error(why)
+        return Err(yoke.abort_with(502, "the message could not be sent"))
+      }
+    }
+  }
+
+  /// The messages kept by `memory`, as they would go on the wire.
+  fn outbox(view self) -> List<String> { return self.mailer.outbox() }
+}

@@ -1,0 +1,28 @@
+// The application factory: everything that differs between running, testing and deploying is an argument.
+import auth
+import blog
+import schema
+import state
+import yoke
+import yoke_sql
+
+impl yoke.Application for state.Flaskr {
+  fn setup(view self, app: mut yoke.App<state.Flaskr>) {
+    app.register_blueprint("/auth", "auth", auth.register_routes)
+    app.register_blueprint("", "blog", blog.register_routes)
+  }
+}
+
+pub fn config(secret: view String) -> yoke.Config {
+  var cfg = yoke.configure(secret)
+  cfg.template_folder = String.from("templates")
+  cfg.static_folder = String.from("static")
+  cfg.csrf = true
+  return move cfg
+}
+
+/// The application on `data`, with its tables made.
+pub fn create_app(data: yoke_sql.Db) -> Result<state.Flaskr, String> {
+  let _ = data.migrate(schema.plan())?
+  return Ok(state.Flaskr { data: move data })
+}

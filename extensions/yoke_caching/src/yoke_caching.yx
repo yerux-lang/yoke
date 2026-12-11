@@ -1,0 +1,128 @@
+// Values and whole pages kept for a while, as Flask-Caching with its in-memory backend. Put a `Caching` in the
+// application's state. The cache belongs to one process and empties when it stops.
+import yoke
+import yurt.cache
+import std.json
+
+pub struct Caching { store: cache.Cache, default_ttl_s: Int }
+
+/// At most `max_entries` values, kept `default_ttl_s` seconds when no other time is given (0: until evicted).
+pub fn memory(max_entries: Int, default_ttl_s: Int) -> Caching {
+  return Caching { store: cache.cache(max_entries), default_ttl_s: default_ttl_s }
+}
+
+// the answer as text: status, headers and body
+fn pack(answer: view yoke.Response) -> String {
+  var names = List<json.Value>.new()
+  for i in 0..answer.headers.len() {
+    var pair = List<json.Value>.new()
+    pair.push(json.Value.Str(answer.headers.at(i).0.clone()))
+    pair.push(json.Value.Str(answer.headers.at(i).1.clone()))
+    names.push(json.Value.Arr(move pair))
+  }
+  var record = json.record()
+  record.put_int("status", answer.status)
+  record.put("headers", json.Value.Arr(move names))
+  record.put_str("body", answer.body)
+  return json.to_string(record.value())
+}
+
+fn unpack(source: view String) -> Option<yoke.Response> {
+  let value = match json.parse(source) {
+    Ok(found) => { move found }
+    Err(_) => { return None }
+  }
+  let status = json.get_int(value, "status")?
+  let body = json.get_str(value, "body")?
+  var answer = yoke.make_response(body, status, "text/plain")
+  answer.headers.clear()
+  let stored = json.get(value, "headers")
+  match stored {
+    Some(json.Value.Arr(pairs)) => {
+      for i in 0..pairs.len() {
+        match pairs.at(i) {
+          json.Value.Arr(pair) => {
+            let name = json.as_str(pair.at(0))?
+            let content = json.as_str(pair.at(1))?
+            answer.headers.push((move name, move content))
+          }
+          _ => { return None }
+        }
+      }
+    }
+    _ => { return None }
+  }
+  return Some(move answer)
+}
+
+impl Caching {
+  /// Another handle to the same values.
+  fn handle(view self) -> Caching { return Caching { store: self.store.handle(), default_ttl_s: self.default_ttl_s } }
+
+  fn get(view self, key: view String) -> Option<String> { return self.store.get(key) }
+
+  /// Keep `value` for `ttl_s` seconds; 0 means the default time.
+  fn set(view self, key: view String, value: view String, ttl_s: Int) {
+    let seconds = if ttl_s == 0 { self.default_ttl_s } else { ttl_s }
+    self.store.set(key, value, seconds * 1000)
+  }
+
+  /// `set` only when there is no live value; whether it did.
+  fn add(view self, key: view String, value: view String, ttl_s: Int) -> Bool {
+    let seconds = if ttl_s == 0 { self.default_ttl_s } else { ttl_s }
+    return self.store.add(key, value, seconds * 1000)
+  }
+
+  fn delete(view self, key: view String) -> Bool { return self.store.delete(key) }
+
+  fn clear(view self) { self.store.clear() }
+
+  /// The value of `key`, computing and keeping it when there is none: `memoize` for a value you name.
+  fn remember(view self, key: view String, ttl_s: Int, make: view fn() -> String) -> String {
+    match self.store.get(key) {
+      Some(found) => { return move found }
+      None => {}
+    }
+    let value = make()
+    self.set(key, value, ttl_s)
+    return move value
+  }
+
+  /// The key under which `page` keeps the answer to a request.
+  fn page_key(view self, path: view String, args: view List<(String, String)>) -> String {
+    var key = String.from("page:")
+    key.push_str(path)
+    for i in 0..args.len() { key.push_str("&{args.at(i).0.len()}:{args.at(i).0}={args.at(i).1}") }
+    return move key
+  }
+
+  /// Cache a whole answer, as `@cache.cached`. Only for visitors without a session: pages that show who is
+  /// signed in, flashed messages or a CSRF token are never kept nor served from the cache. Only `GET` and
+  /// `HEAD` answers with status 200 and no cookie are kept, one per path and query.
+  fn page(view self, c: mut yoke.Context, ttl_s: Int, make: view fn(mut yoke.Context) -> Result<yoke.Response, yoke.Abort>) -> Result<yoke.Response, yoke.Abort> {
+    if !(c.method.eq("GET") || c.method.eq("HEAD")) || c.session.len() > 0 { return make(c) }
+    let key = self.page_key(c.path, c.args)
+    match self.store.get(key) {
+      Some(found) => {
+        match unpack(found) {
+          Some(answer) => { return Ok(move answer) }
+          None => {}
+        }
+      }
+      None => {}
+    }
+    let answer = make(c)?
+    var personal = c.session.len() > 0 || c.cookies.len() > 0
+    for i in 0..answer.headers.len() {
+      if answer.headers.at(i).0.eq("Set-Cookie") { personal = true }
+    }
+    if answer.status == 200 && !personal { self.set(key, pack(answer), ttl_s) }
+    return Ok(move answer)
+  }
+
+  /// Forget the pages of `path` that were cached without a query, after a change.
+  fn forget_page(view self, path: view String) {
+    let none = List<(String, String)>.new()
+    let _ = self.store.delete(self.page_key(path, none))
+  }
+}
