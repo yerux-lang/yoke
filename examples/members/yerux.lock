@@ -59,8 +59,8 @@ dependencies = ["yoke"]
 
 [[package]]
 name = "yurt"
-version = "0.9.0"
+version = "1.0.0-rc1"
 kind = "git"
 source = "https://github.com/yerux-lang/yurt.git"
-rev = "7a652cf5dae879ff25d60654e95c1cf5f0976af9"
+rev = "39c369df2d1e9198a85611bb69ea0dee4c21f3eb"
 dependencies = []
