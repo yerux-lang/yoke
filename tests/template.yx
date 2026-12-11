@@ -62,3 +62,42 @@ test "macros take positional and named arguments and escape them" {
   assert(from.eq("<input name=\"a\" type=\"email\" value=\"\">"))
   assert(made("bad", "{{}}").is_err())
 }
+
+fn show(names: view [Text], sources: view [Text], start: view String, wanted: view String) {
+  var all = template.templates()
+  for i in 0..names.len() { all.add(String.from(names.at(i)), String.from(sources.at(i))) }
+  var data = json.record()
+  var xs = List<json.Value>.new()
+  xs.push(json.Value.Str(String.from("a")))
+  xs.push(json.Value.Str(String.from("b")))
+  data.put("xs", json.Value.Arr(move xs))
+  match template.render(all, start, data.value(), List<template.Link>.new()) {
+    Ok(page) => {
+      if !page.eq(wanted) {
+        print("{start}: {page}")
+        assert(false)
+      }
+    }
+    Err(why) => {
+      print(why)
+      assert(false)
+    }
+  }
+}
+
+test "nested blocks are overridden alone or with their parent" {
+  let base = "<{{% block outer %}}o({{% block inner %}}i{{% endblock %}}){{% endblock %}}>"
+  show(["base", "c"], [base, "{{% extends 'base' %}}{{% block inner %}}I+{{{{ super() }}}}{{% endblock %}}"], "c", "<o(I+i)>")
+  show(["base", "c"], [base, "{{% extends 'base' %}}{{% block outer %}}O[{{{{ super() }}}}]{{% endblock %}}{{% block inner %}}I{{% endblock %}}"], "c", "<O[o(I)]>")
+}
+
+test "an included template has its own parents and blocks, and sees the data" {
+  // in a loop inside an overridden block
+  show(["base", "c", "row"], ["{{% for x in xs %}}{{% block row %}}{{{{ x }}}}{{% endblock %}}{{% endfor %}}", "{{% extends 'base' %}}{{% block row %}}[{{% include 'row' %}}]{{% endblock %}}", "{{{{ x }}}}{{{{ loop.index }}}}"], "c", "[a1][b2]")
+  // including a page that extends, from a block of the same name
+  show(["page", "card", "frame"], ["{{% block body %}}page {{% include 'card' %}}{{% endblock %}}", "{{% extends 'frame' %}}{{% block body %}}card{{% endblock %}}", "({{% block body %}}frame{{% endblock %}})"], "page", "page (card)")
+  // the child's blocks do not reach into the include
+  show(["base", "c", "part"], ["{{% block t %}}base{{% endblock %}}|{{% include 'part' %}}", "{{% extends 'base' %}}{{% block t %}}child{{% endblock %}}", "{{% block t %}}part{{% endblock %}}"], "c", "child|part")
+  // macros of the includer are there, and its variables set inside do not leak out
+  show(["page", "part"], ["{{% macro m(a) %}}<{{{{ a }}}}>{{% endmacro %}}{{% include 'part' %}}{{{{ y }}}}", "{{% set y = 'in' %}}{{{{ m(y) }}}}"], "page", "<in>")
+}

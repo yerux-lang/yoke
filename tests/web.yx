@@ -1,6 +1,7 @@
 import yoke
 import testing
 import std.http.server
+import std.json
 
 struct Site {}
 
@@ -71,4 +72,43 @@ test "signed cookies keep any text and refuse unsigned or moved values" {
   assert(theme.body.eq("unsigned"))
   assert(c.cookie("theme").unwrap().eq("dark"))
   assert(c.get("/bad").status == 500)
+}
+
+fn replies(_site: view Replies, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var record = json.record()
+  record.put_bool("json", c.is_json())
+  record.put_bool("wants", c.wants_json())
+  let value = record.value()
+  match c.view_int("case") {
+    1 => { return Ok(yoke.jsonify_status(201, value)) }
+    2 => { return Err(yoke.abort_json(422, value)) }
+    3 => { return Ok(yoke.redirect_with("/there", 308)) }
+    4 => { return Ok(yoke.redirect_with("/there", 200)) }
+    5 => { return Ok(yoke.make_response("a,b", 200, "text/csv")) }
+    _ => { return Ok(yoke.jsonify(value)) }
+  }
+}
+
+struct Replies {}
+
+impl yoke.Application for Replies {
+  fn setup(view self, app: mut yoke.App<Replies>) { app.get("/<int:case>", "case", replies) }
+}
+
+test "json answers, aborts with a body and redirect codes" {
+  var c = testing.client(Replies {}, yoke.configure("a test secret at least thirty-two bytes long"))
+  let plain = c.get("/0")
+  assert(plain.status == 200 && plain.body.contains("\"json\":false"))
+  assert(testing.header(plain, "Content-Type").starts_with("application/json"))
+  var headers = List < (String, String) >.new()
+  headers.push((String.from("Accept"), String.from("application/json")))
+  headers.push((String.from("Content-Type"), String.from("application/problem+json; charset=utf-8")))
+  let asked = c.request_with("GET", "/1", headers, "", "")
+  assert(asked.status == 201 && asked.body.contains("\"json\":true") && asked.body.contains("\"wants\":true"))
+  let refused = c.get("/2")
+  assert(refused.status == 422 && refused.body.starts_with("{{"))
+  let moved = c.get("/3")
+  assert(moved.status == 308 && testing.header(moved, "Location").eq("/there"))
+  assert(c.get("/4").status == 500)
+  assert(testing.header(c.get("/5"), "Content-Type").eq("text/csv"))
 }

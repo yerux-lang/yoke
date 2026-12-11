@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- `yoke.jsonify`, `jsonify_status`, `make_response`, `redirect_with` and `abort_json`; `c.is_json` and
+  `c.wants_json`.
+- Fixed: an included template no longer takes the blocks of the including page, and can itself `extends`
+  (it failed with "include each other without end"). Variables set inside it do not leak out.
+
 ## 0.4.0
 
 - Class-based views: `yoke.View` with `before`, `get`, `post`, `put`, `patch` and `delete`; `app.add_view`.

@@ -852,10 +852,18 @@ fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, block
         env.level = level
       } else { emit(templates, env, nodes.at(i).body, blocks, depth, out)? }
     } else if kind == 5 {
-      let found = templates.find(nodes.at(i).text)
-      if found < 0 { return Err("no template '{nodes.at(i).text}'") }
-      let included = parse_source(templates.sources.at(found))?
-      emit(templates, env, included, blocks, depth + 1, out)?
+      // an included template is a page of its own: its parents and blocks, the includer's data and macros
+      let outer = env.block.clone()
+      let level = env.level
+      let space = env.space.clone()
+      let mark = env.locals.len()
+      env.block = String.new()
+      env.level = 0
+      page(templates, env, nodes.at(i).text, blocks.macros, depth + 1, out)?
+      env.block = outer.clone()
+      env.level = level
+      env.space = space.clone()
+      while env.locals.len() > mark { let _ = env.locals.pop() }
     } else if kind == 7 {
       let value = evaluate(env, nodes.at(i).text)?
       env.locals.push(json.member(nodes.at(i).name, move value))
@@ -864,14 +872,12 @@ fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, block
   return Ok(true)
 }
 
-/// The page of template `name` with `data` (an object); `links` answer its `url_for`.
-pub fn render(templates: view Templates, name: view String, data: json.Value, links: view List<Link>) -> Result<String, String> {
+// write `name`: follow its `extends` to the root, collecting the blocks and macros on the way
+fn page(templates: view Templates, env: mut Scope, name: view String, inherited: view List<Macro>, depth: Int, out: mut String) -> Result<Bool, String> {
+  if depth > 40 { return Err("templates include each other without end") }
   var blocks = Blocks { names: List<String>.new(), bodies: List<List<Node>>.new(), macros: List<Macro>.new() }
-  var current = String.from(name)
-  var copies = List<Link>.new()
-  for i in 0..links.len() { copies.push(Link { endpoint: links.at(i).endpoint.clone(), rule: links.at(i).rule.clone() }) }
-  var env = Scope { data: move data, locals: List<json.Member>.new(), links: move copies, block: String.new(), level: 0, space: String.new() }
-  for depth in 0..20 {
+  var current = name.clone()
+  for _step in 0..20 {
     let found = templates.find(current)
     if found < 0 { return Err("no template '{current}'") }
     let nodes = parse_source(templates.sources.at(found))?
@@ -882,11 +888,26 @@ pub fn render(templates: view Templates, name: view String, data: json.Value, li
     collect_macros(nodes, "", all, blocks)
     imports(templates, nodes, blocks)?
     if parent.is_empty() {
-      var out = String.new()
-      emit(templates, env, nodes, blocks, 0, out)?
-      return Ok(move out)
+      // after its own, so they are only found when the page has no macro of that name
+      for i in 0..inherited.len() {
+        let known = inherited.at(i)
+        blocks.macros.push(Macro { name: known.name.clone(), params: known.params.clone(), body: copy(known.body) })
+      }
+      return emit(templates, env, nodes, blocks, depth, out)
     }
     current = parent.clone()
   }
   return Err("templates extend each other without end")
+}
+
+/// The page of template `name` with `data` (an object); `links` answer its `url_for`.
+pub fn render(templates: view Templates, name: view String, data: json.Value, links: view List<Link>) -> Result<String, String> {
+  var copies = List<Link>.new()
+  for i in 0..links.len() { copies.push(Link { endpoint: links.at(i).endpoint.clone(), rule: links.at(i).rule.clone() }) }
+  var env = Scope { data: move data, locals: List<json.Member>.new(), links: move copies, block: String.new(), level: 0, space: String.new() }
+  var out = String.new()
+  let wanted = name.clone()
+  let none = List<Macro>.new()
+  page(templates, env, wanted, none, 0, out)?
+  return Ok(move out)
 }

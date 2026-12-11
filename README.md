@@ -38,7 +38,10 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 | `g` | `c.set_g(n, json)` / `c.g(n)` |
 | `flash`, `get_flashed_messages()` | `c.flash(msg)`, and the same call in templates |
 | `redirect(url_for(..))` | `c.redirect_to("blog.index")`, `c.url_for`, `c.url_with(endpoint, name, value)` |
-| `abort(404)` | `return Err(yoke.abort(404))` (`?` carries it out of helpers) |
+| `abort(404)` | `return Err(yoke.abort(404))` (`?` carries it out of helpers); `yoke.abort_json(422, value)` |
+| `jsonify`, `make_response` | `yoke.jsonify(value)`, `yoke.jsonify_status(201, value)`, `yoke.make_response(body, code, type)` |
+| `redirect(.., code=308)` | `yoke.redirect_with(location, 308)` |
+| `request.is_json`, `accept_mimetypes` | `c.is_json()`, `c.wants_json()` |
 | `@login_required` | a function that returns `Result<Int, yoke.Abort>`, called with `?` |
 | `before_request`, `after_request`, `errorhandler` | methods of `app`, in `setup` |
 | `Blueprint.before_request` | `app.before_blueprint_request(hook)` inside the blueprint's `register` |
@@ -72,7 +75,9 @@ Expressions have `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not`, `and`, `or`. Fil
 `default('-')` (for a missing value), `safe` and `e`. Every value is escaped unless the expression ends in
 `|safe`. Macros take positional and named arguments with defaults, and come from the same template,
 `{% import 'ui.html' as ui %}` or `{% from 'ui.html' import field %}`; they see the page data and their
-parameters. A call stands alone in `{{ }}`. A subset of Jinja: no arithmetic, no `call` blocks.
+parameters. A call stands alone in `{{ }}`. Blocks nest and can be
+overridden one by one. An included template is a page of its own, with its own `extends` and blocks, and sees
+the data, loop variables and macros of the template that includes it. A subset of Jinja: no arithmetic, no `call` blocks.
 
 ## Five-minute tour
 
@@ -88,7 +93,8 @@ Run `bash check.sh` from the package root for all of them.
   the token automatically. Signed session cookies are readable by the client. Enable `secure_cookies` behind HTTPS.
 - `setup` builds a route table per request. Keep persistent request-to-request state in the application struct,
   for example in `Locked<T>`.
-- The server in Yerux 2.0.0 uses CPU while idle (Yerux friction 402). Run test servers under `timeout`.
+- The server in Yerux 2.0.0 uses CPU while idle; this is fixed in the language after 2.0.0. Run test servers
+  under `timeout`.
 - The server listens on loopback. The library omits a reloader and debugger. The blog ships its own CLI and keeps
   accounts and posts in memory.
 
@@ -98,7 +104,7 @@ Run `bash check.sh` from the package root for all of them.
 |---|---|---|
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters, blueprints, `OPTIONS` | strict slashes, host and subdomain rules, custom converters, `url_defaults`, `url_value_preprocessor`, `_external` and `_anchor` URLs |
 | Views | functions, view classes, error handlers, before/after/teardown hooks | `after_this_request`, streaming |
-| Request and response | args, form, files, JSON, headers, cookies, downloads | `make_response`, remote address, host, trusted hosts, proxy headers |
+| Request and response | args, form, files, JSON, headers, cookies, downloads | remote address, host, trusted hosts, proxy headers |
 | Templates | inheritance, include, macros, filters, context processors | arithmetic, `call` blocks, custom filters and globals, `render_template_string` |
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
 | Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |

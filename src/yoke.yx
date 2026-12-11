@@ -98,20 +98,48 @@ pub fn redirect(location: view String) -> Response {
   return move answer
 }
 
-/// What a view returns instead of an answer: an HTTP error, or a redirect from a helper (`?` carries it out).
-pub struct Abort { status: Int, message: String, location: String }
+/// A redirect with another code: 301 or 308 for a permanent move, 303 to follow a form with a GET, 307 or 308
+/// to keep the method. Any other code gives a 500.
+pub fn redirect_with(location: view String, code: Int) -> Response {
+  if code != 301 && code != 302 && code != 303 && code != 307 && code != 308 {
+    return server.text(500, "{code} is not a redirect code")
+  }
+  var answer = server.empty(code)
+  server.add_header(answer, "Location", location)
+  return move answer
+}
 
-pub fn abort(code: Int) -> Abort { return Abort { status: code, message: String.new(), location: String.new() } }
+/// A JSON answer with status 200.
+pub fn jsonify(value: view json.Value) -> Response { return server.json(200, json.to_string(value)) }
+
+/// A JSON answer with another status, such as 201.
+pub fn jsonify_status(code: Int, value: view json.Value) -> Response { return server.json(code, json.to_string(value)) }
+
+/// A text answer of a chosen content type and status; add headers with `header`.
+pub fn make_response(body: view String, code: Int, content_type: Text) -> Response {
+  return server.response(code, content_type, body)
+}
+
+/// What a view returns instead of an answer: an HTTP error, or a redirect from a helper (`?` carries it out).
+pub struct Abort { status: Int, message: String, location: String, body: String }
+
+pub fn abort(code: Int) -> Abort { return Abort { status: code, message: String.new(), location: String.new(), body: String.new() } }
 
 pub fn abort_with(code: Int, message: view String) -> Abort {
-  return Abort { status: code, message: String.from(message), location: String.new() }
+  return Abort { status: code, message: String.from(message), location: String.new(), body: String.new() }
 }
 
 pub fn redirect_instead(location: view String) -> Abort {
-  return Abort { status: 302, message: String.new(), location: String.from(location) }
+  return Abort { status: 302, message: String.new(), location: String.from(location), body: String.new() }
+}
+
+/// Stop with a JSON answer, as Flask's `abort(jsonify(..), code)`. Error handlers are not asked.
+pub fn abort_json(code: Int, value: view json.Value) -> Abort {
+  return Abort { status: code, message: String.new(), location: String.new(), body: json.to_string(value) }
 }
 
 fn error_page(a: view Abort) -> Response {
+  if !a.body.is_empty() { return server.json(a.status, a.body) }
   let reason = String.from(server.reason(a.status))
   var message = a.message.clone()
   if message.is_empty() { message = reason.clone() }
@@ -644,6 +672,22 @@ impl Context {
     self.cookies.push("{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
   }
 
+  /// Whether the request says its body is JSON (`application/json` or `+json`).
+  fn is_json(view self) -> Bool {
+    let kind = or_empty(self.header("content-type")).to_lower()
+    let semi = kind.find(";")
+    var main = kind.clone()
+    if semi >= 0 { main = kind.slice(0, semi) }
+    let bare = String.from(main.trim())
+    return bare.eq("application/json") || bare.ends_with("+json")
+  }
+
+  /// Whether the client asks for JSON rather than a page, from its `Accept` header.
+  fn wants_json(view self) -> Bool {
+    let accept = or_empty(self.header("accept")).to_lower()
+    return accept.find("json") >= 0 && accept.find("text/html") < 0
+  }
+
   /// The body read as JSON; a 400 when it is not.
   fn json_body(view self) -> Result<json.Value, Abort> {
     match json.parse(self.body) {
@@ -1020,6 +1064,10 @@ impl < S: Application > Server<S> {
   // the page of an error: the application's handler for the status, or the plain one
   fn failed(view self, app: view App<S>, c: mut Context, a: view Abort) -> Response {
     if !a.location.is_empty() { return redirect(a.location) }
+    if !a.body.is_empty() {
+      c.emit(String.from(REQUEST_FAILED), "{a.status}")
+      return error_page(a)
+    }
     c.emit(String.from(REQUEST_FAILED), "{a.status}")
     if a.status >= 500 { c.error("{a.status} {a.message}") }
     for i in 0..app.error_codes.len() {
