@@ -38,3 +38,27 @@ test "super() writes the block of the parent through every level" {
   let made = template.render(all, "post", json.parse("{{}}").unwrap(), List<template.Link>.new()).unwrap()
   assert(made.eq("<Post - Blog - Site>"))
 }
+
+fn macros() -> template.Templates {
+  var all = template.templates()
+  all.add("ui", "{{% macro input(name, kind='text', value='') %}}<input name=\"{{{{ name }}}}\" type=\"{{{{ kind }}}}\" value=\"{{{{ value }}}}\">{{% endmacro %}}{{% macro row(name) %}}<p>{{{{ input(name) }}}}</p>{{% endmacro %}}")
+  all.add("local", "{{% macro hi(who) %}}Hi {{{{ who }}}}{{% for x in xs %}}!{{% endfor %}}{{% endmacro %}}{{% for n in names %}}{{{{ hi(n) }}}};{{% endfor %}}")
+  all.add("imported", "{{% import 'ui' as ui %}}{{{{ ui.row('q') }}}}{{{{ ui.input('n', value=title, kind='search') }}}}")
+  all.add("from", "{{% from 'ui' import input %}}{{{{ input('a', 'email')|safe }}}}")
+  all.add("bad", "{{% from 'ui' import input %}}{{{{ input('a', nope='1') }}}}")
+  return move all
+}
+
+fn made(name: view String, data: view String) -> Result<String, String> {
+  return template.render(macros(), name, json.parse(data).unwrap(), List<template.Link>.new())
+}
+
+test "macros take positional and named arguments and escape them" {
+  let local = made("local", "{{\"names\":[\"<a>\",\"b\"],\"xs\":[1]}}").unwrap()
+  assert(local.eq("Hi &lt;a&gt;!;Hi b!;"))
+  let imported = made("imported", "{{\"title\":\"\\\"x\\\"\"}}").unwrap()
+  assert(imported.eq("<p><input name=\"q\" type=\"text\" value=\"\"></p><input name=\"n\" type=\"search\" value=\"&#34;x&#34;\">"))
+  let from = made("from", "{{}}").unwrap()
+  assert(from.eq("<input name=\"a\" type=\"email\" value=\"\">"))
+  assert(made("bad", "{{}}").is_err())
+}

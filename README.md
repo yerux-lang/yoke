@@ -70,7 +70,9 @@ in an existing directory and returns the generated name. Choose a directory outs
 Expressions have `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not`, `and`, `or`. Filters can be chained:
 `upper`, `lower`, `capitalize`, `title`, `trim`, `length`, `first`, `last`, `reverse`, `join(', ')`,
 `default('-')` (for a missing value), `safe` and `e`. Every value is escaped unless the expression ends in
-`|safe`. A subset of Jinja: no macros, no arithmetic.
+`|safe`. Macros take positional and named arguments with defaults, and come from the same template,
+`{% import 'ui.html' as ui %}` or `{% from 'ui.html' import field %}`; they see the page data and their
+parameters. A call stands alone in `{{ }}`. A subset of Jinja: no arithmetic, no `call` blocks.
 
 ## Five-minute tour
 
@@ -97,7 +99,7 @@ Run `bash check.sh` from the package root for all of them.
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters, blueprints, `OPTIONS` | strict slashes, host and subdomain rules, custom converters, `url_defaults`, `url_value_preprocessor`, `_external` and `_anchor` URLs |
 | Views | functions, view classes, error handlers, before/after/teardown hooks | `after_this_request`, streaming |
 | Request and response | args, form, files, JSON, headers, cookies, downloads | `make_response`, remote address, host, trusted hosts, proxy headers |
-| Templates | inheritance, include, filters, context processors | macros, arithmetic, custom filters and globals, `render_template_string` |
+| Templates | inheritance, include, macros, filters, context processors | arithmetic, `call` blocks, custom filters and globals, `render_template_string` |
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
 | Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |
 | Command line | `run`, `routes`, custom commands | `shell`, `.env` files, reloader, debugger |

@@ -6,6 +6,7 @@
 - Signals: `app.connect`, `c.emit` and the request, template and flash signals.
 - Logging: `c.debug`, `info`, `warn`, `error`, `app.log_sink`, `cfg.log_level`, `cfg.access_log`
   (`YOKE_LOG_LEVEL`, `YOKE_ACCESS_LOG`); 500 answers are logged.
+- Templates: `macro`, `import ... as` and `from ... import`.
 
 ## 0.3.0
 
