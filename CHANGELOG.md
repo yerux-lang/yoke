@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-rc2
+
+- Reject malformed URL parameter declarations with a template error and match form media types exactly.
+- Add seeded properties for templates, signed sessions and routes with queries.
+
 ## 1.0.0-rc1
 
 Release candidate. Needs Yerux 2.1.2 or newer. See [Migrating to 1.0](docs/MIGRATION.md).

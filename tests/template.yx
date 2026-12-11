@@ -1,3 +1,4 @@
+import std.io
 import template
 import std.json
 
@@ -100,4 +101,31 @@ test "an included template has its own parents and blocks, and sees the data" {
   show(["base", "c", "part"], ["{{% block t %}}base{{% endblock %}}|{{% include 'part' %}}", "{{% extends 'base' %}}{{% block t %}}child{{% endblock %}}", "{{% block t %}}part{{% endblock %}}"], "c", "child|part")
   // macros of the includer are there, and its variables set inside do not leak out
   show(["page", "part"], ["{{% macro m(a) %}}<{{{{ a }}}}>{{% endmacro %}}{{% include 'part' %}}{{{{ y }}}}", "{{% set y = 'in' %}}{{{{ m(y) }}}}"], "page", "<in>")
+}
+
+test "seeded template fragments return a bounded UTF-8 result or an error" {
+  let bits = ["α", "<&", "{{{{ name }}}}", "{{%", "%}}", "{{% if name %}}", "{{% endif %}}", "{{# note #}}", "{{{{", "}}}}", "x"]
+  var seed = 2731
+  for case_id in 0..512 {
+    var source = String.new()
+    for part in 0..(case_id % 20 + 1) {
+      seed = (seed * 48271) % 2147483647
+      source.push_str(bits.at(seed % bits.len()))
+    }
+    var templates = template.templates()
+    templates.add("page", source)
+    var data = json.record()
+    data.put_str("name", "é<&")
+    match template.render(templates, "page", data.value(), List<template.Link>.new()) {
+      Ok(page) => { assert(page.len() <= 1024 && io.valid_utf8(page)) }
+      Err(problem) => { assert(!problem.is_empty()) }
+    }
+  }
+}
+
+test "URL helpers report malformed parameter declarations" {
+  var links = List<template.Link>.new()
+  links.push(template.Link { endpoint: String.from("bad"), rule: String.from("/<") })
+  let args = List<(String, String)>.new()
+  assert(template.url(links, "bad", args).is_err())
 }

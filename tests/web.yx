@@ -148,3 +148,42 @@ test "the wire response keeps line breaks inside a single header field" {
   let wire = server.render(answer, false, true)
   assert(wire.contains("\r\nX-Note: one  two\r\n"))
 }
+
+test "seeded inputs to the signed-session decoder round-trip or reject changes" {
+  let config = yoke.configure("a test secret at least thirty-two bytes long")
+  let alphabet = ["a", "€", " ", "&", ";", "=", "<", "0", "."]
+  var seed = 4409
+  for case_id in 0..256 {
+    var value = String.new()
+    for i in 0..(case_id % 16 + 1) {
+      seed = (seed * 48271) % 2147483647
+      value.push_str(alphabet.at(seed % alphabet.len()))
+    }
+    var fields = Map<String, String>.new()
+    fields.insert(String.from("name"), value.clone())
+    let sealed = yoke.seal_session(fields, config)
+    assert(!sealed.is_empty())
+    let opened = yoke.open_session(sealed, config)
+    assert(opened.contains("name") && opened.vals.at(opened.find("name")).eq(value))
+    assert(yoke.open_session("{sealed}x", config).len() == 0)
+  }
+}
+
+test "seeded values reverse through a typed path and an unrelated query" {
+  var c = testing.client(Replies {}, yoke.configure("a test secret at least thirty-two bytes long"))
+  var seed = 1949
+  let bits = ["x", "%E2%82%AC", "%2B", "a+b", "%26"]
+  for i in 0..256 {
+    seed = (seed * 48271) % 2147483647
+    let n = seed % 10 + 5
+    let reply = c.get("/{n}?value={bits.at(seed % bits.len())}")
+    assert(reply.status == 200)
+    assert(c.get("/word{n}").status == 404)
+  }
+}
+
+test "unrelated content types do not enter the multipart parser" {
+  var c = testing.client(Replies {}, yoke.configure("a test secret at least thirty-two bytes long"))
+  let answer = c.request("GET", "/0", "multipart/form-data-extra", "")
+  assert(answer.status == 200)
+}

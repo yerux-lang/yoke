@@ -1318,13 +1318,15 @@ impl < S: Application > Server<S> {
     }
     var fields = List < (String, String) >.new()
     var files = List<server.Part>.new()
-    let kind = or_empty(server.header(req, "content-type")).to_lower()
-    if kind.starts_with("application/x-www-form-urlencoded") {
+    let type_header = or_empty(server.header(req, "content-type"))
+    let types = type_header.split(";")
+    let kind = types.at(0).trim().to_lower()
+    if kind.eq("application/x-www-form-urlencoded") {
       match server.form_urlencoded(req) {
         Ok(found) => { fields = move found }
         Err(problem) => { return Err(abort_with(400, problem)) }
       }
-    } else if kind.starts_with("multipart/form-data") {
+    } else if kind.eq("multipart/form-data") {
       let parts = match server.multipart(req, 64) {
         Ok(found) => { move found }
         Err(problem) => { return Err(abort_with(400, problem)) }
