@@ -8,14 +8,44 @@ pub struct Client<S> {
   inner: server.TestClient<yoke.Server<S>>,
   cookies: Map<String,
   String>,
+  /// what is needed to read and write the session cookie
+  sessions: yoke.Config,
+}
+
+/// The session of the test client, inside `session_transaction`.
+pub struct Session { values: Map<String, String>, changed: Bool }
+
+impl Session {
+  fn get(view self, key: view String) -> Option<String> {
+    let at = self.values.find(key)
+    if at < 0 { return None }
+    return Some(self.values.vals.at(at).clone())
+  }
+
+  fn set(mut self, key: view String, value: view String) {
+    self.values.insert(String.from(key), String.from(value))
+    self.changed = true
+  }
+
+  fn pop(mut self, key: view String) {
+    if self.values.remove(key) { self.changed = true }
+  }
+
+  fn clear(mut self) {
+    self.values.clear()
+    self.changed = true
+  }
 }
 
 pub fn client<S: yoke.Application>(app: S, cfg: yoke.Config) -> Client<S> {
   var limits = server.config()
   limits.max_body = cfg.max_body
   limits.json_errors = true
+  var sessions = yoke.configure(cfg.secret_key)
+  sessions.session_cookie = cfg.session_cookie.clone()
+  sessions.session_lifetime_s = cfg.session_lifetime_s
   match yoke.server_for(move app, move cfg) {
-    Ok(made) => { return Client { inner: server.test_client_with(move made, limits), cookies: Map<String, String>.new() } }
+    Ok(made) => { return Client { inner: server.test_client_with(move made, limits), cookies: Map<String, String>.new(), sessions: move sessions } }
     Err(problem) => { panic(problem) }
   }
 }
@@ -73,6 +103,35 @@ impl < S: yoke.Application > Client<S> {
 
   fn get(mut self, target: view String) -> server.Response {
     return self.request("GET", target, "", "")
+  }
+
+  /// Read and change the session between requests, as Flask's `session_transaction`:
+  /// `client.session_transaction(|session| session.set("user", "ada"))`.
+  fn session_transaction(mut self, work: view fn(mut Session)) {
+    var session = Session { values: Map<String, String>.new(), changed: false }
+    let held = self.cookie(self.sessions.session_cookie)
+    match held {
+      Some(value) => { session.values = yoke.open_session(value, self.sessions) }
+      None => {}
+    }
+    work(session)
+    if !session.changed { return }
+    let sealed = yoke.seal_session(session.values, self.sessions)
+    if sealed.is_empty() {
+      let name = self.sessions.session_cookie.clone()
+      let _ = self.cookies.remove(name)
+    } else {
+      self.cookies.insert(self.sessions.session_cookie.clone(), move sealed)
+    }
+  }
+
+  /// A value of the session as the client holds it.
+  fn session_value(view self, key: view String) -> Option<String> {
+    let value = self.cookie(self.sessions.session_cookie)?
+    let values = yoke.open_session(value, self.sessions)
+    let at = values.find(key)
+    if at < 0 { return None }
+    return Some(values.vals.at(at).clone())
   }
 
   /// GET the `Location` of a redirect.

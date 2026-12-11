@@ -28,6 +28,9 @@ import template
 
 pub type Response = server.Response
 
+/// The connection a streaming view writes to: `start`, then `send` or `event` while `open`.
+pub type Stream = server.Stream
+
 // ───────────────────────── signals and logs ─────────────────────────
 
 /// The signals the framework sends. `detail` is the status for the request ones, the template's name or the
@@ -297,6 +300,16 @@ pub struct App<S> {
   /// blueprint names and their own hooks
   scopes: List<String>,
   scoped: List<fn(view S, mut Context) -> Result<Option<Response>, Abort>>,
+  /// the blueprint of each hook above, "" for the whole application
+  processor_scopes: List<String>,
+  after_scopes: List<String>,
+  teardown_scopes: List<String>,
+  error_scopes: List<String>,
+  preprocessors: List<fn(view S, mut Context)>,
+  /// the route id of each streaming view, and its pattern
+  stream_ids: List<Int>,
+  stream_patterns: List<String>,
+  stream_views: List<fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>>,
   error_codes: List<Int>,
   error_views: List<fn(view S, mut Context, view Abort) -> Result<Response,
   Abort>>,
@@ -353,6 +366,14 @@ fn new_app<S>() -> App<S> {
     log_sinks: List<fn(view S, view LogRecord)>.new(),
     scopes: List<String>.new(),
     scoped: List<fn(view S, mut Context) -> Result<Option<Response>, Abort>>.new(),
+    processor_scopes: List<String>.new(),
+    after_scopes: List<String>.new(),
+    teardown_scopes: List<String>.new(),
+    error_scopes: List<String>.new(),
+    preprocessors: List<fn(view S, mut Context)>.new(),
+    stream_ids: List<Int>.new(),
+    stream_patterns: List<String>.new(),
+    stream_views: List<fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>>.new(),
     error_codes: List<Int>.new(),
     error_views: List<fn(view S, mut Context, view Abort) -> Result<Response, Abort>>.new(),
     prefix: String.new(),
@@ -461,7 +482,34 @@ impl < S > App<S> {
   /// Adds members to the data of every template. It runs before the view, after the request hooks; the data
   /// given to `render` wins over it.
   fn context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>)) {
+    self.processor_scopes.push(String.new())
     self.processors.push(move processor)
+  }
+
+  /// Inside a blueprint's `register`: data for the templates rendered by that blueprint's views only.
+  fn blueprint_context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>)) {
+    self.processor_scopes.push(self.name.clone())
+    self.processors.push(move processor)
+  }
+
+  /// A route whose answer is written piece by piece, for server-sent events and long downloads: `view_fn` calls
+  /// `out.start` and then `send` or `event` while `out.open()`. GET only. The request hooks run first; if one
+  /// answers or aborts, only its status, content type and body reach the client. Nothing written to the session
+  /// or the cookies is kept, and each open stream occupies one worker of the server.
+  fn stream(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>) {
+    let id = self.views.len()
+    self.route("GET", rule, endpoint, |state, c| { return Err(abort(500)) })
+    var full = self.prefix.clone()
+    full.push_str(String.from(rule))
+    var ignored = List<(String, String)>.new()
+    self.stream_ids.push(id)
+    self.stream_patterns.push(router_pattern(full, ignored))
+    self.stream_views.push(move view_fn)
+  }
+
+  /// Runs first, with the `<name>`s of the rule at hand: to read one into `g` or take it out of `view_args`.
+  fn url_value_preprocessor(mut self, hook: fn(view S, mut Context)) {
+    self.preprocessors.push(move hook)
   }
 
   /// A class-based view for `methods` such as "GET,PUT,DELETE".
@@ -494,13 +542,29 @@ impl < S > App<S> {
     self.scoped.push(move hook)
   }
 
+  /// May change the answer. They run in the reverse of the order they were added, those of a blueprint before
+  /// those of the application, as in Flask.
   fn after_request(mut self, hook: fn(view S, mut Context, mut Response)) {
+    self.after_scopes.push(String.new())
+    self.after.push(move hook)
+  }
+
+  /// `after_request` for the views of the blueprint being registered (and of those nested in it).
+  fn after_blueprint_request(mut self, hook: fn(view S, mut Context, mut Response)) {
+    self.after_scopes.push(self.name.clone())
     self.after.push(move hook)
   }
 
   /// Runs last, whatever the request ended in (an error page too), when the answer can no longer change.
   /// A panic is not caught.
   fn teardown_request(mut self, hook: fn(view S, view Context, view Response)) {
+    self.teardown_scopes.push(String.new())
+    self.teardown.push(move hook)
+  }
+
+  /// `teardown_request` for one blueprint.
+  fn teardown_blueprint_request(mut self, hook: fn(view S, view Context, view Response)) {
+    self.teardown_scopes.push(self.name.clone())
     self.teardown.push(move hook)
   }
 
@@ -524,6 +588,15 @@ impl < S > App<S> {
 
   /// The page of an error status.
   fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
+    self.error_scopes.push(String.new())
+    self.error_codes.push(code)
+    self.error_views.push(move view_fn)
+  }
+
+  /// The page of an error status raised in the views and hooks of one blueprint; the closest blueprint wins
+  /// over the application. A URL that matches no route belongs to the application.
+  fn blueprint_errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
+    self.error_scopes.push(self.name.clone())
     self.error_codes.push(code)
     self.error_views.push(move view_fn)
   }
@@ -566,6 +639,7 @@ pub struct Context {
   shared_data: List<json.Member>,
   /// (directory, name, download name) of the file that replaces the answer
   file: Option<(String, String, String)>,
+  deferred: List<fn(mut Response)>,
 }
 
 fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -695,6 +769,12 @@ impl Context {
       Err(problem) => { return Err(abort_with(400, "the body is not JSON: {problem}")) }
     }
   }
+
+  /// Change the answer of this request once it is made, before the `after_request` hooks.
+  fn after_this_request(mut self, change: fn(mut Response)) { self.deferred.push(move change) }
+
+  /// The blueprint of the matched view, "" for a view of the application.
+  fn blueprint(view self) -> String { return scope_of(self.endpoint) }
 
   // ── signals and logging ──
 
@@ -847,7 +927,13 @@ impl Context {
   }
 
   fn url_params(view self, endpoint: view String, params: view List < (String, String) >) -> Result<String, Abort> {
-    match template.url(self.links, endpoint, params) {
+    // ".name" is an endpoint of the current blueprint
+    var wanted = endpoint.clone()
+    if wanted.starts_with(".") {
+      let own = scope_of(self.endpoint)
+      if own.is_empty() { wanted = wanted.slice(1, wanted.len()) } else { wanted = "{own}{wanted}" }
+    }
+    match template.url(self.links, wanted, params) {
       Ok(made) => { return Ok(move made) }
       Err(problem) => { return Err(abort_with(500, problem)) }
     }
@@ -909,7 +995,72 @@ impl Context {
   }
 }
 
+// ───────────────────────── blueprints ─────────────────────────
+
+// "api.v1" for the endpoint "api.v1.list"
+fn scope_of(endpoint: view String) -> String {
+  var i = endpoint.len() - 1
+  while i >= 0 {
+    if endpoint.byte(i) == 46 { return endpoint.slice(0, i) }
+    i = i - 1
+  }
+  return String.new()
+}
+
+fn depth_of(blueprint: view String) -> Int {
+  if blueprint.is_empty() { return 0 }
+  var depth = 1
+  for i in 0..blueprint.len() {
+    if blueprint.byte(i) == 46 { depth = depth + 1 }
+  }
+  return depth
+}
+
+// which hooks apply to the endpoint: the application's first, then blueprint by blueprint inwards, each in the
+// order they were added
+fn applying(scopes: view List<String>, endpoint: view String) -> List<Int> {
+  var out = List<Int>.new()
+  var depth = 0
+  var seen = 0
+  while seen < scopes.len() {
+    for i in 0..scopes.len() {
+      if depth_of(scopes.at(i)) != depth { continue }
+      seen = seen + 1
+      var inside = scopes.at(i).clone()
+      if !inside.is_empty() { inside.push_str(".") }
+      if endpoint.starts_with(inside) { out.push(i) }
+    }
+    depth = depth + 1
+  }
+  return move out
+}
+
 // ───────────────────────── sessions ─────────────────────────
+
+/// The values of a session cookie of `cfg`, empty when it is forged or expired (for `yoke.testing`).
+pub fn open_session(cookie: view String, cfg: view Config) -> Map<String, String> {
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("cookie"), "{cfg.session_cookie}={cookie}"))
+  let req = server.Request {
+    method: String.from("GET"), target: String.from("/"), path: String.from("/"), raw_path: String.from("/"),
+    query: String.new(), minor: 1, headers: move headers, body: String.new(), keep_alive: false,
+  }
+  return read_session(req, cfg)
+}
+
+/// The cookie value that holds `values`, "" for an empty session (for `yoke.testing`).
+pub fn seal_session(values: view Map<String, String>, cfg: view Config) -> String {
+  var answer = server.empty(200)
+  if values.len() == 0 || !write_session(answer, cfg, values) { return String.new() }
+  for i in 0..answer.headers.len() {
+    if !answer.headers.at(i).0.eq("Set-Cookie") { continue }
+    let line = answer.headers.at(i).1.clone()
+    let equals = line.find("=")
+    let semi = line.find(";")
+    if equals > 0 && semi > equals { return line.slice(equals + 1, semi) }
+  }
+  return String.new()
+}
 
 fn now_s() -> Int { return time.unix_nanos() / 1000000000 }
 
@@ -993,6 +1144,8 @@ pub struct Server<S> {
   app: S,
   cfg: Config,
   templates: Shared<template.Templates>,
+  /// the routes that `stream` answers
+  streaming: server.Router,
 }
 
 pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String> {
@@ -1000,7 +1153,11 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
   var templates = template.templates()
   for i in 0..cfg.templates.names.len() { templates.add(cfg.templates.names.at(i), cfg.templates.sources.at(i)) }
   if !cfg.template_folder.is_empty() { load_folder(templates, cfg.template_folder, "")? }
-  return Ok(Server { app: move app, cfg: move cfg, templates: Shared.new(move templates) })
+  var built = new_app<S>()
+  app.setup(built)
+  var streaming = server.router()
+  for i in 0..built.stream_patterns.len() { streaming.add_owned("GET", built.stream_patterns.at(i), i) }
+  return Ok(Server { app: move app, cfg: move cfg, templates: Shared.new(move templates), streaming: move streaming })
 }
 
 impl < S: Application > Server<S> {
@@ -1058,6 +1215,7 @@ impl < S: Application > Server<S> {
       sinks: false,
       shared_data: List<json.Member>.new(),
       file: None,
+      deferred: List<fn(mut Response)>.new(),
     })
   }
 
@@ -1070,19 +1228,28 @@ impl < S: Application > Server<S> {
     }
     c.emit(String.from(REQUEST_FAILED), "{a.status}")
     if a.status >= 500 { c.error("{a.status} {a.message}") }
-    for i in 0..app.error_codes.len() {
-      if app.error_codes.at(i) == a.status {
-        match app.error_views.at(i)(self.app, c, a) {
-          Ok(answer) => { return status(a.status, move answer) }
-          Err(other) => { return error_page(other) }
-        }
+    let found = applying(app.error_scopes, c.endpoint)
+    var chosen = -1
+    var depth = -1
+    for k in 0..found.len() {
+      let i = found.at(k)
+      if app.error_codes.at(i) == a.status && depth_of(app.error_scopes.at(i)) > depth {
+        chosen = i
+        depth = depth_of(app.error_scopes.at(i))
+      }
+    }
+    if chosen >= 0 {
+      match app.error_views.at(chosen)(self.app, c, a) {
+        Ok(answer) => { return status(a.status, move answer) }
+        Err(other) => { return error_page(other) }
       }
     }
     return error_page(a)
   }
 
-  // the answer of the hooks and the view of the route that matched
-  fn run_view(view self, app: view App<S>, c: mut Context, id: Int) -> Result<Response, Abort> {
+  // what stands between a matched route and its view: CSRF and the hooks before the request
+  fn gate(view self, app: view App<S>, c: mut Context) -> Result<Option<Response>, Abort> {
+    for i in 0..app.preprocessors.len() { app.preprocessors.at(i)(self.app, c) }
     var checked = true
     for i in 0..app.exempt.len() {
       if c.endpoint.eq(app.exempt.at(i)) || c.endpoint.starts_with("{app.exempt.at(i)}.") { checked = false }
@@ -1090,24 +1257,98 @@ impl < S: Application > Server<S> {
     if checked && !c.csrf_valid() { return Err(abort_with(403, "invalid CSRF token")) }
     for i in 0..app.before.len() {
       match app.before.at(i)(self.app, c)? {
-        Some(answer) => { return Ok(move answer) }
+        Some(answer) => { return Ok(Some(move answer)) }
         None => {}
       }
     }
-    for i in 0..app.scoped.len() {
-      var inside = app.scopes.at(i).clone()
-      if !inside.is_empty() { inside.push_str(".") }
-      if !c.endpoint.starts_with(inside) { continue }
-      match app.scoped.at(i)(self.app, c)? {
-        Some(answer) => { return Ok(move answer) }
+    let scoped = applying(app.scopes, c.endpoint)
+    for k in 0..scoped.len() {
+      match app.scoped.at(scoped.at(k))(self.app, c)? {
+        Some(answer) => { return Ok(Some(move answer)) }
         None => {}
       }
+    }
+    return Ok(None)
+  }
+
+  // the answer of the hooks and the view of the route that matched
+  fn run_view(view self, app: view App<S>, c: mut Context, id: Int) -> Result<Response, Abort> {
+    match self.gate(app, c)? {
+      Some(answer) => { return Ok(move answer) }
+      None => {}
     }
     var added = List<json.Member>.new()
-    for i in 0..app.processors.len() { app.processors.at(i)(self.app, c, added) }
+    let processors = applying(app.processor_scopes, c.endpoint)
+    for k in 0..processors.len() { app.processors.at(processors.at(k))(self.app, c, added) }
     c.shared_data = move added
     return app.views.at(id)(self.app, c)
   }
+
+  fn build(view self) -> App<S> {
+    var app = new_app<S>()
+    self.app.setup(app)
+    if !self.cfg.static_folder.is_empty() {
+      app.links.push(template.Link { endpoint: String.from("static"), rule: String.from("/static/<path:filename>") })
+    }
+    return move app
+  }
+
+  fn begin(view self, app: view App<S>, req: view server.Request) -> Result<Context, Abort> {
+    var links = List<template.Link>.new()
+    for i in 0..app.links.len() { links.push(template.Link { endpoint: app.links.at(i).endpoint.clone(), rule: app.links.at(i).rule.clone() }) }
+    var c = self.context(req, move links)?
+    c.sinks = !app.log_sinks.is_empty()
+    let begin = Event { name: String.from(REQUEST_STARTED), detail: String.new() }
+    for i in 0..app.receivers.len() {
+      if app.signal_names.at(i).eq(begin.name) { app.receivers.at(i)(self.app, c, begin) }
+    }
+    return Ok(move c)
+  }
+
+  // the matched route's endpoint and parameters; false when a parameter is not of its type
+  fn matched(view self, app: view App<S>, c: mut Context, id: Int, params: view List<(String, String)>) -> Bool {
+    c.endpoint = app.endpoints.at(id).clone()
+    var typed = true
+    for i in 0..params.len() {
+      for k in 0..app.converters.at(id).len() {
+        let wanted = app.converters.at(id).at(k)
+        if wanted.0.eq(params.at(i).0) && !converts(wanted.1, params.at(i).1) { typed = false }
+      }
+      c.view_args.push((params.at(i).0.clone(), params.at(i).1.clone()))
+    }
+    return typed
+  }
+
+  // log the request, deliver its signals and log records and run the teardown hooks
+  fn finish(view self, app: view App<S>, c: mut Context, answer: view Response, started: Int) {
+    if self.cfg.access_log { c.info("{answer.status} {(time.monotonic_ns() - started) / 1000000}ms") }
+    c.emit(String.from(REQUEST_FINISHED), "{answer.status}")
+    for e in 0..c.events.len() {
+      let event = c.events.at(e)
+      if event.name.eq(String.from(REQUEST_STARTED)) { continue }
+      for i in 0..app.receivers.len() {
+        if app.signal_names.at(i).eq(event.name) { app.receivers.at(i)(self.app, c, event) }
+      }
+    }
+    for r in 0..c.records.len() {
+      for i in 0..app.log_sinks.len() { app.log_sinks.at(i)(self.app, c.records.at(r)) }
+    }
+    let teardown = applying(app.teardown_scopes, c.endpoint)
+    var k = teardown.len() - 1
+    while k >= 0 {
+      app.teardown.at(teardown.at(k))(self.app, c, answer)
+      k = k - 1
+    }
+  }
+}
+
+// an answer that was made whole, sent through a stream: its headers other than the content type are lost
+fn send_whole(out: mut server.Stream, answer: view Response) {
+  var kind = String.from("text/plain; charset=utf-8")
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.to_lower().eq("content-type") { kind = answer.headers.at(i).1.clone() }
+  }
+  if out.start(answer.status, kind) { let _ = out.send(answer.body) }
 }
 
 impl < S: Application > server.Handler for Server<S> {
@@ -1115,37 +1356,17 @@ impl < S: Application > server.Handler for Server<S> {
     if !self.cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
       return server.static_file(req, self.cfg.static_folder, req.path.slice(8, req.path.len()))
     }
-    var app = new_app < S > ()
-    self.app.setup(app)
-    if !self.cfg.static_folder.is_empty() {
-      app.links.push(template.Link { endpoint: String.from("static"), rule: String.from("/static/<path:filename>") })
-    }
-    var links = List<template.Link>.new()
-    for i in 0..app.links.len() { links.push(template.Link { endpoint: app.links.at(i).endpoint.clone(), rule: app.links.at(i).rule.clone() }) }
-    var c = match self.context(req, move links) {
+    let app = self.build()
+    var c = match self.begin(app, req) {
       Ok(found) => { move found }
       Err(problem) => { return error_page(problem) }
     }
-    c.sinks = !app.log_sinks.is_empty()
     let started = time.monotonic_ns()
-    let begin = Event { name: String.from(REQUEST_STARTED), detail: String.new() }
-    for i in 0..app.receivers.len() {
-      if app.signal_names.at(i).eq(begin.name) { app.receivers.at(i)(self.app, c, begin) }
-    }
     var answer = server.empty(200)
     match app.router.route(req) {
       Found(found) => {
         let id = found.id
-        c.endpoint = app.endpoints.at(id).clone()
-        var typed = true
-        for i in 0..found.params.len() {
-          for k in 0..app.converters.at(id).len() {
-            let wanted = app.converters.at(id).at(k)
-            if wanted.0.eq(found.params.at(i).0) && !converts(wanted.1, found.params.at(i).1) { typed = false }
-          }
-          c.view_args.push((found.params.at(i).0.clone(), found.params.at(i).1.clone()))
-        }
-        if !typed {
+        if !self.matched(app, c, id, found.params) {
           answer = self.failed(app, c, abort(404))
         } else {
           match self.run_view(app, c, id) {
@@ -1177,7 +1398,13 @@ impl < S: Application > server.Handler for Server<S> {
       }
       None => {}
     }
-    for i in 0..app.after.len() { app.after.at(i)(self.app, c, answer) }
+    for i in 0..c.deferred.len() { c.deferred.at(i)(answer) }
+    let after = applying(app.after_scopes, c.endpoint)
+    var k = after.len() - 1
+    while k >= 0 {
+      app.after.at(after.at(k))(self.app, c, answer)
+      k = k - 1
+    }
     if self.cfg.csrf { server.add_header(answer, "Cache-Control", "no-store") }
     if c.session_changed {
       if !write_session(answer, self.cfg, c.session) {
@@ -1185,20 +1412,79 @@ impl < S: Application > server.Handler for Server<S> {
       }
     }
     for i in 0..c.cookies.len() { server.add_header(answer, "Set-Cookie", c.cookies.at(i)) }
-    if self.cfg.access_log { c.info("{answer.status} {(time.monotonic_ns() - started) / 1000000}ms") }
-    c.emit(String.from(REQUEST_FINISHED), "{answer.status}")
-    for e in 0..c.events.len() {
-      let event = c.events.at(e)
-      if event.name.eq(String.from(REQUEST_STARTED)) { continue }
-      for i in 0..app.receivers.len() {
-        if app.signal_names.at(i).eq(event.name) { app.receivers.at(i)(self.app, c, event) }
+    self.finish(app, c, answer, started)
+    return move answer
+  }
+
+  fn streams(view self, req: view server.Request) -> Bool {
+    if !req.method.eq("GET") { return false }
+    match self.streaming.route(req) {
+      Found(found) => { return true }
+      _ => { return false }
+    }
+  }
+
+  fn stream(view self, req: view server.Request, out: mut server.Stream) {
+    let app = self.build()
+    var c = match self.begin(app, req) {
+      Ok(found) => { move found }
+      Err(problem) => { send_whole(out, error_page(problem)); return }
+    }
+    let started = time.monotonic_ns()
+    var answer = server.empty(200)
+    var whole = false
+    match app.router.route(req) {
+      Found(found) => {
+        var which = -1
+        for i in 0..app.stream_ids.len() {
+          if app.stream_ids.at(i) == found.id { which = i }
+        }
+        if !self.matched(app, c, found.id, found.params) || which < 0 {
+          answer = self.failed(app, c, abort(404))
+          whole = true
+        } else {
+          match self.gate(app, c) {
+            Ok(refusal) => {
+              match move refusal {
+                Some(made) => {
+                  answer = move made
+                  whole = true
+                }
+                None => {
+                  match app.stream_views.at(which)(self.app, c, out) {
+                    Ok(_) => {}
+                    Err(problem) => {
+                      // once the answer has begun it can only be cut short
+                      if out.status == 0 {
+                        answer = self.failed(app, c, problem)
+                        whole = true
+                      } else {
+                        c.error("stream stopped: {problem.status} {problem.message}")
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            Err(problem) => {
+              answer = self.failed(app, c, problem)
+              whole = true
+            }
+          }
+        }
+      }
+      _ => {
+        answer = self.failed(app, c, abort(404))
+        whole = true
       }
     }
-    for r in 0..c.records.len() {
-      for i in 0..app.log_sinks.len() { app.log_sinks.at(i)(self.app, c.records.at(r)) }
+    if !whole {
+      if out.status == 0 { let _ = out.start(200, "text/plain; charset=utf-8") }
+      answer = server.empty(out.status)
+    } else {
+      send_whole(out, answer)
     }
-    for i in 0..app.teardown.len() { app.teardown.at(i)(self.app, c, answer) }
-    return move answer
+    self.finish(app, c, answer, started)
   }
 }
 

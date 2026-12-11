@@ -1,0 +1,160 @@
+// Nested blueprints with their own hooks, streaming and the session helpers.
+import yoke
+import testing
+import std.json
+import std.http.server
+
+struct Site { trace: Shared<Locked<String>> }
+
+fn note(self: view Site, word: Text) {
+  self.trace.get().with(|trace| {
+    trace.push_str(String.from(word))
+    return 0
+  })
+}
+
+fn page(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  note(self, "view ")
+  return Ok(yoke.text("{c.blueprint()}|{c.url_for(".page")?}"))
+}
+
+fn deny(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Err(yoke.abort(403)) }
+
+fn later(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.after_this_request(|answer| yoke.header(answer, "X-Later", "yes"))
+  return Ok(yoke.text("ok"))
+}
+
+fn counter(self: view Site, c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
+  let user = c.session_get("user").unwrap_or(String.from("nobody"))
+  let _ = out.start(200, "text/event-stream")
+  for i in 0..c.view_int("count") {
+    if !out.open() { break }
+    let _ = out.event("tick", "{user} {i}")
+  }
+  return Ok(true)
+}
+
+fn early(self: view Site, c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> { return Err(yoke.abort(410)) }
+
+fn app_before(self: view Site, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  note(self, "a< ")
+  if c.arg("stop").is_some() { return Err(yoke.abort(401)) }
+  if c.arg("answer").is_some() { return Ok(Some(yoke.status(202, yoke.text("answered by a hook")))) }
+  return Ok(None)
+}
+
+fn outer_before(self: view Site, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  note(self, "o< ")
+  return Ok(None)
+}
+
+fn inner_before(self: view Site, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  note(self, "i< ")
+  return Ok(None)
+}
+
+fn app_after(self: view Site, c: mut yoke.Context, answer: mut yoke.Response) { note(self, "a> ") }
+
+fn outer_after(self: view Site, c: mut yoke.Context, answer: mut yoke.Response) { note(self, "o> ") }
+
+fn inner_after(self: view Site, c: mut yoke.Context, answer: mut yoke.Response) { note(self, "i> ") }
+
+fn inner_teardown(self: view Site, c: view yoke.Context, answer: view yoke.Response) { note(self, "i. ") }
+
+fn app_teardown(self: view Site, c: view yoke.Context, answer: view yoke.Response) { note(self, "a. ") }
+
+fn forbidden(self: view Site, c: mut yoke.Context, problem: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("the application says no"))
+}
+
+fn forbidden_inside(self: view Site, c: mut yoke.Context, problem: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("the inner blueprint says no"))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.before_request(app_before)
+    app.after_request(app_after)
+    app.teardown_request(app_teardown)
+    app.errorhandler(403, forbidden)
+    app.get("/denied", "denied", deny)
+    app.get("/later", "later", later)
+    app.stream("/ticks/<int:count>", "ticks", counter)
+    app.stream("/gone", "gone", early)
+    app.register_blueprint("/api", "api", |outer| {
+      // the inner blueprint registers its hooks first: the order is by depth all the same
+      outer.register_blueprint("/v1", "v1", |inner| {
+        inner.before_blueprint_request(inner_before)
+        inner.after_blueprint_request(inner_after)
+        inner.teardown_blueprint_request(inner_teardown)
+        inner.blueprint_errorhandler(403, forbidden_inside)
+        inner.get("/page", "page", page)
+        inner.get("/denied", "denied", deny)
+      })
+      outer.before_blueprint_request(outer_before)
+      outer.after_blueprint_request(outer_after)
+      outer.get("/denied", "denied", deny)
+    })
+  }
+}
+
+fn site(trace: view Shared<Locked<String>>) -> testing.Client<Site> {
+  return testing.client(Site { trace: trace.clone() }, yoke.configure("test only: thirty-two bytes at least"))
+}
+
+fn empty_trace() -> Shared<Locked<String>> { return Shared.new(Locked.new(String.new())) }
+
+fn read(trace: view Shared<Locked<String>>) -> String { return trace.get().with(|text| text.clone()) }
+
+test "hooks run outside in before the view and inside out after it" {
+  let trace = empty_trace()
+  var client = site(trace)
+  let answer = client.get("/api/v1/page")
+  assert(answer.body.eq("api.v1|/api/v1/page"))
+  assert_eq(read(trace), String.from("a< o< i< view i> o> a> i. a. "))
+}
+
+test "the closest error handler answers" {
+  let trace = empty_trace()
+  var client = site(trace)
+  assert(client.get("/denied").body.eq("the application says no"))
+  assert(client.get("/api/denied").body.eq("the application says no"))
+  assert(client.get("/api/v1/denied").body.eq("the inner blueprint says no"))
+}
+
+test "after_this_request changes one answer" {
+  let trace = empty_trace()
+  var client = site(trace)
+  assert(testing.header(client.get("/later"), "X-Later").eq("yes"))
+  assert(testing.header(client.get("/denied"), "X-Later").eq(""))
+}
+
+test "a stream sends events after the hooks, with the session" {
+  let trace = empty_trace()
+  var client = site(trace)
+  client.session_transaction(|session| session.set("user", "ada"))
+  let answer = client.get("/ticks/2")
+  assert(answer.status == 200)
+  assert(testing.header(answer, "Content-Type").eq("text/event-stream"))
+  assert(answer.body.eq("event: tick\ndata: ada 0\n\nevent: tick\ndata: ada 1\n\n"))
+  assert_eq(read(trace), String.from("a< a. "))
+  assert(client.get("/ticks/2?stop=1").status == 401)
+  let instead = client.get("/ticks/2?answer=1")
+  assert(instead.status == 202 && instead.body.eq("answered by a hook"))
+  assert(client.get("/ticks/x").status == 404)
+  assert(client.get("/gone").status == 410)
+}
+
+test "session transactions read and write the cookie" {
+  let trace = empty_trace()
+  var client = site(trace)
+  assert(client.session_value("user").is_none())
+  client.session_transaction(|session| session.set("user", "bo"))
+  assert(client.session_value("user").unwrap().eq("bo"))
+  client.session_transaction(|session| {
+    assert(session.get("user").unwrap().eq("bo"))
+    session.pop("user")
+  })
+  assert(client.session_value("user").is_none())
+}
