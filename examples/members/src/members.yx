@@ -1,0 +1,159 @@
+// Members and their notes, with the five extensions: forms (yoke_wtf), sessions (yoke_login), the database
+// (yoke_sql, on Yurt's engine), a limit on sign-ins (yoke_limiter) and a JSON list other sites may read
+// (yoke_cors).
+import yoke
+import yoke_cors
+import yoke_limiter
+import yoke_login
+import yoke_sql
+import yoke_wtf
+import yurt.db
+import std.crypto
+import std.json
+
+pub struct Members { data: yoke_sql.Db, limits: yoke_limiter.Limiter }
+
+pub fn plan() -> List<db.Migration> {
+  var member = List<db.Field>.new()
+  member.push(db.text("name").distinct().limit(32))
+  member.push(db.password("password"))
+  var note = List<db.Field>.new()
+  note.push(db.reference("member", "member").indexed())
+  note.push(db.text("text").limit(200))
+  note.push(db.boolean("public"))
+  var ops = List<db.Op>.new()
+  ops.push(db.Op.CreateModel(String.from("member"), move member))
+  ops.push(db.Op.CreateModel(String.from("note"), move note))
+  var out = List<db.Migration>.new()
+  out.push(db.migration("members_0001", move ops))
+  return move out
+}
+
+pub fn members(data: yoke_sql.Db) -> Result<Members, String> {
+  let _ = data.migrate(plan())?
+  return Ok(Members { data: move data, limits: yoke_limiter.limiter() })
+}
+
+fn join_form() -> yoke_wtf.Form {
+  return yoke_wtf.form()
+    .text("name").required().length(2, 32)
+    .password("password").required().length(8, 100)
+    .password("again").label("Password again").equal_to("password")
+}
+
+fn login_form() -> yoke_wtf.Form {
+  return yoke_wtf.form().text("name").required().password("password").required()
+}
+
+fn page(title: view String, body: view String) -> yoke.Response {
+  return yoke.html("<!doctype html><meta charset=\"utf-8\"><title>{yoke.escape(title)}</title><h1>{yoke.escape(title)}</h1>{body}")
+}
+
+fn join(self: view Members, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let form = join_form()
+  var shown = form.empty()
+  if c.method.eq("POST") {
+    var bound = form.validate(c)
+    if bound.is_valid() && self.data.engine().first("member", "name", bound.text("name")).is_some() { bound.reject("name", "already taken") }
+    if bound.is_valid() {
+      let values = yoke_sql.form_values(c, ["name", "password"])
+      let id = self.data.add("member", values)?
+      let _ = yoke_login.login_user(c, "{id}", false)?
+      return c.redirect_to("notes.list")
+    }
+    shown = move bound
+  }
+  return Ok(page("Join", form.render(c, shown, "/join", "Join")?))
+}
+
+fn login(self: view Members, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let form = login_form()
+  var shown = form.empty()
+  if c.method.eq("POST") {
+    var bound = form.validate(c)
+    // five attempts a minute for each name, counted before the password is checked
+    let wait = self.limits.hit("login|{bound.text("name").to_lower()}", 5, 60)
+    if wait > 0 { return Ok(yoke_limiter.too_many(wait)) }
+    if bound.is_valid() {
+      match self.data.engine().first("member", "name", bound.text("name")) {
+        Some(row) => {
+          if crypto.verify_password(bound.text("password"), row.text("password")) {
+            let _ = yoke_login.login_user(c, "{row.id}", c.form("remember").eq("true"))?
+            return Ok(yoke.redirect(yoke_login.next_url(c, "/notes")))
+          }
+        }
+        None => {}
+      }
+      bound.reject("password", "wrong name or password")
+    }
+    shown = move bound
+  }
+  let action = c.path.clone()
+  return Ok(page("Sign in", form.render(c, shown, action, "Sign in")?))
+}
+
+fn logout(self: view Members, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  yoke_login.logout_user(c)
+  return c.redirect_to("login")
+}
+
+fn mine(c: view yoke.Context) -> Result<Int, yoke.Abort> {
+  let text = yoke_login.required(c)?
+  var id = 0
+  if !text.parse_int(id) { return Err(yoke.abort(401)) }
+  return Ok(id)
+}
+
+fn notes(self: view Members, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let owner = mine(c)?
+  if c.method.eq("POST") {
+    var values = yoke_sql.form_values(c, ["text", "public"])
+    values.push((String.from("member"), "{owner}"))
+    let _ = self.data.add("note", values)?
+    return c.redirect_to("notes.list")
+  }
+  let rows = match self.data.query("note").filter("member", "{owner}").order_by("-id").all() {
+    Ok(found) => { found.clone() }
+    Err(why) => { return Err(yoke.abort_with(500, why)) }
+  }
+  var body = String.from("<ul>")
+  for i in 0..rows.len() { body.push_str("<li>{yoke.escape(rows.at(i).text("text"))}</li>") }
+  let token = c.csrf_token()?
+  body.push_str("</ul><form method=\"post\"><input type=\"hidden\" name=\"csrf_token\" value=\"{token}\">")
+  body.push_str("<input name=\"text\" required maxlength=\"200\"> <label><input type=\"checkbox\" name=\"public\" value=\"true\"> public</label> <button>Add</button></form>")
+  body.push_str("<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf_token\" value=\"{token}\"><button>Sign out</button></form>")
+  return Ok(page("Your notes", body))
+}
+
+fn public_notes(self: view Members, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let query = self.data.query("note").filter("public", "true").order_by("-id")
+  return Ok(yoke.jsonify(self.data.page_json(c, query, 20, ["member", "public"])?))
+}
+
+fn current(self: view Members, id: view String) -> Option<json.Value> {
+  var number = 0
+  if !id.parse_int(number) { return None }
+  let row = self.data.engine().get("member", number)?
+  return Some(json.Value.Str(row.text("name")))
+}
+
+impl yoke.Application for Members {
+  fn setup(view self, app: mut yoke.App<Members>) {
+    yoke_login.init(app, current)
+    yoke_cors.init(app, public_cors())
+    app.route("GET,POST", "/join", "join", join)
+    app.route("GET,POST", "/login", "login", login)
+    app.post("/logout", "logout", logout)
+    app.register_blueprint("/notes", "notes", |own| {
+      yoke_login.guard(own, "login")
+      own.route("GET,POST", "", "list", notes)
+    })
+    app.get("/api/notes", "public", public_notes)
+  }
+}
+
+fn public_cors() -> yoke_cors.Options {
+  var options = yoke_cors.options(["*"])
+  options.prefix = String.from("/api/")
+  return move options
+}

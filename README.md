@@ -145,6 +145,27 @@ let who = client.session_value("user")
 `yoke.jwt.encode(claims, key, seconds)` and `decode(token, key)` make and check HS256 tokens; see
 [examples/api](examples/api/README.md).
 
+## Extensions
+
+Each is a package in [extensions/](extensions); an application calls its `init` or helpers from `setup`.
+
+| Package | Like | Gives |
+|---|---|---|
+| [yoke_login](extensions/yoke_login) | Flask-Login | `login_user`, `logout_user`, `current_user_id`, `required`, `guard`, "remember me" |
+| [yoke_wtf](extensions/yoke_wtf) | Flask-WTF | declared fields and rules, validation, the form drawn again with its errors, CSRF |
+| [yoke_cors](extensions/yoke_cors) | Flask-CORS | allowed origins, preflights, credentials |
+| [yoke_limiter](extensions/yoke_limiter) | Flask-Limiter | requests per key and window, 429 with `Retry-After` |
+| [yoke_sql](extensions/yoke_sql) | Flask-SQLAlchemy | models, migrations, transactions and queries on [Yurt](https://github.com/yerux-lang/yurt)'s engine, `get_or_404`, cursor pages |
+
+```toml
+[dependencies]
+yoke = { path = "../yoke" }
+yoke_login = { path = "../yoke/extensions/yoke_login" }
+```
+
+Yerux takes a git dependency from the root of a repository, so for now the extensions are used from a checkout
+of this one. [examples/members](examples/members) uses all five.
+
 ## Coverage against Flask
 
 | Area | Covered | Pending |
@@ -156,7 +177,7 @@ let who = client.session_value("user")
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
 | Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |
 | Command line | `run`, `routes`, custom commands | `shell`, `.env` files, reloader, debugger |
-| Extending | blueprints, signals, logging | extension protocol |
+| Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database | a registry of extensions, installing one from this repository by git |
 | Testing | client with cookies and headers, session transactions | CLI runner |
-| Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API), api (REST with JWT) | JavaScript fetch, background tasks |
+| Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions) | JavaScript fetch, background tasks |
 | Docs | this README, example READMEs | tutorial, deployment and pattern guides |

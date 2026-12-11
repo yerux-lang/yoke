@@ -1,0 +1,54 @@
+import members
+import yoke
+import yoke.testing
+import yoke_sql
+import yurt.db
+
+fn start(database: view db.Database) -> testing.Client<members.Members> {
+  let app = members.members(yoke_sql.from(database)).unwrap()
+  var cfg = yoke.configure("test only: thirty-two bytes at least")
+  cfg.csrf = true
+  return testing.client(move app, move cfg)
+}
+
+fn post(client: mut testing.Client<members.Members>, target: view String, pairs: view [(Text, Text)]) -> yoke.Response {
+  // any page with a form gives the session its token
+  if client.session_value("_csrf").is_none() { let _ = client.get("/login") }
+  var fields = List<(String, String)>.new()
+  fields.push((String.from("csrf_token"), client.session_value("_csrf").unwrap()))
+  for i in 0..pairs.len() { fields.push((String.from(pairs.at(i).0), String.from(pairs.at(i).1))) }
+  return client.post_form(target, fields)
+}
+
+test "join, write notes, and share only the public ones" {
+  let database = db.test_database()
+  var client = start(database)
+  assert(client.get("/notes").status == 302)
+  let joined = post(client, "/join", [("name", "ada"), ("password", "a long secret"), ("again", "a long secret")])
+  assert(joined.status == 302)
+  assert(!database.get("member", 1).unwrap().text("password").eq("a long secret"))
+  let _ = client.get("/notes")
+  assert(post(client, "/notes", [("text", "mine <only>")]).status == 302)
+  assert(post(client, "/notes", [("text", "for all"), ("public", "true")]).status == 302)
+  let own = client.get("/notes")
+  assert(own.body.contains("mine &lt;only&gt;") && own.body.contains("for all"))
+  let shared = client.get("/api/notes")
+  assert(shared.body.contains("for all") && !shared.body.contains("mine"))
+  assert(post(client, "/logout", [("why", "done")]).status == 302)
+  assert(client.get("/notes").status == 302)
+}
+
+test "a taken name, a wrong password and too many tries" {
+  let database = db.test_database()
+  var client = start(database)
+  assert(post(client, "/join", [("name", "ada"), ("password", "a long secret"), ("again", "a long secret")]).status == 302)
+  client.session_transaction(|session| session.clear())
+  let taken = post(client, "/join", [("name", "ada"), ("password", "other secret"), ("again", "other secret")])
+  assert(taken.status == 200 && taken.body.contains("already taken"))
+  assert(database.count("member") == 1)
+  for i in 0..5 {
+    let wrong = post(client, "/login", [("name", "ada"), ("password", "guess")])
+    assert(wrong.body.contains("wrong name or password"))
+  }
+  assert(post(client, "/login", [("name", "Ada"), ("password", "a long secret")]).status == 429)
+}

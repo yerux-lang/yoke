@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 yerux test src tests
+for manifest in extensions/*/yerux.toml; do
+  (cd "${manifest%/yerux.toml}" && yerux test src tests)
+done
 for manifest in examples/*/yerux.toml; do
   (
     cd "${manifest%/yerux.toml}"

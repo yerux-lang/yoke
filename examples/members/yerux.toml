@@ -1,0 +1,12 @@
+[package]
+name = "members"
+version = "0.1.0"
+
+[dependencies]
+yoke = { path = "../.." }
+yoke_cors = { path = "../../extensions/yoke_cors" }
+yoke_limiter = { path = "../../extensions/yoke_limiter" }
+yoke_login = { path = "../../extensions/yoke_login" }
+yoke_sql = { path = "../../extensions/yoke_sql" }
+yoke_wtf = { path = "../../extensions/yoke_wtf" }
+yurt = { git = "https://github.com/yerux-lang/yurt.git" }

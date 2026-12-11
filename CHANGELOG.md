@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Official extensions, each a package under `extensions/`: `yoke_login`, `yoke_wtf`, `yoke_cors`,
+  `yoke_limiter` and `yoke_sql` (on Yurt's storage engine).
+- Example `members`: the five together.
+
 ## 0.6.0
 
 - Streaming: `app.stream` for server-sent events and long downloads, with `yoke.Stream`.
