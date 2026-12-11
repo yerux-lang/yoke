@@ -1,0 +1,138 @@
+// What 1.0 adds, and what an upgrade must keep.
+import yoke
+import cli
+import testing
+import std.env
+import std.fs
+
+pub struct Site {}
+
+fn home(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let none = List<(String, String)>.new()
+  return Ok(yoke.text("{c.setting("name").unwrap_or(String.new())} {c.external_url("docs", none)?}"))
+}
+
+fn docs(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("docs")) }
+
+fn gone(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Err(yoke.abort(410)) }
+
+fn sorry(_site: view Site, c: mut yoke.Context, a: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("sorry {a.status}"))
+}
+
+fn missing(_site: view Site, c: mut yoke.Context, a: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("not here"))
+}
+
+fn api_error(_site: view Site, c: mut yoke.Context, a: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("api {a.status}"))
+}
+
+fn who(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.session_get("user").unwrap_or(String.from("nobody"))))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/", "home", home)
+    app.get("/docs/", "docs", docs)
+    app.get("/gone", "gone", gone)
+    app.get("/who", "who", who)
+    app.any_errorhandler(sorry)
+    app.errorhandler(404, missing)
+    app.register_blueprint("/api", "api", |api| {
+      api.get("/gone", "gone", gone)
+      api.get("/lost", "lost", |s, c| { return Err(yoke.abort(404)) })
+      api.blueprint_any_errorhandler(api_error)
+    })
+  }
+}
+
+struct Production {}
+
+impl yoke.Settings for Production {
+  fn apply(view self, cfg: mut yoke.Config) {
+    cfg.secure_cookies = true
+    cfg.trusted_hosts.push(String.from("example.org"))
+    cfg.trust_proxy = true
+    cfg.set("name", "live")
+  }
+}
+
+fn config() -> yoke.Config { return yoke.configure("a secret only for the tests, 32 bytes") }
+
+fn headers(name: view String, value: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push((name.clone(), value.clone()))
+  return move out
+}
+
+test "configuration classes, own settings, hosts and external addresses" {
+  var cfg = config()
+  cfg.set("name", "dev")
+  cfg.set("name", "development")
+  var local = testing.client(Site {}, move cfg)
+  let page = local.get("/")
+  assert(page.body.eq("development http://localhost/docs/"))
+
+  var live = config()
+  live.from_object(Production {})
+  var client = testing.client(Site {}, move live)
+  assert_eq(client.get("/").status, 400)
+  let proxied = client.request_with("GET", "/", headers("X-Forwarded-Host", "example.org"), "", "")
+  assert_eq(proxied.status, 200)
+  assert(proxied.body.eq("live http://example.org/docs/"))
+  var secure = headers("X-Forwarded-Host", "example.org")
+  secure.push((String.from("X-Forwarded-Proto"), String.from("https")))
+  let over = client.request_with("GET", "/", secure, "", "")
+  assert(over.body.eq("live https://example.org/docs/"))
+}
+
+test "a final slash is optional" {
+  var client = testing.client(Site {}, config())
+  assert_eq(client.get("/docs").status, 200)
+  assert_eq(client.get("/docs/?a=1").status, 200)
+}
+
+test "catch-all error handlers: the status wins, and a blueprint over the application" {
+  var client = testing.client(Site {}, config())
+  let gone = client.get("/gone")
+  assert(gone.status == 410 && gone.body.eq("sorry 410"))
+  let missing = client.get("/nothing")
+  assert(missing.status == 404 && missing.body.eq("not here"))
+  let inside = client.get("/api/gone")
+  assert(inside.body.eq("api 410"))
+  let lost = client.get("/api/lost")
+  assert(lost.body.eq("api 404"))
+}
+
+test "settings from the environment, .env files and the command line" {
+  let path = "/tmp/yoke-env-test"
+  let _ = fs.write(path, "# local\nexport YOKE_APP_NAME=\"from file\"\nYOKE_APP_KEPT=new\n").unwrap()
+  let _ = env.set("YOKE_APP_KEPT", "old").unwrap()
+  assert_eq(cli.load_env(path).unwrap(), 1)
+  assert_eq(cli.load_env("/tmp/yoke-no-such-file").unwrap(), 0)
+  var cfg = config()
+  assert(cfg.from_env().is_ok())
+  let name = cfg.get("name").unwrap_or(String.new())
+  let kept = cfg.get("kept").unwrap_or(String.new())
+  assert(name.eq("from file") && kept.eq("old"))
+  let none = List<cli.Command<Site>>.new()
+  var args = List<String>.new()
+  args.push(String.from("config"))
+  assert_eq(cli.dispatch(Site {}, move cfg, none, args), 0)
+  var wrong = List<String>.new()
+  wrong.push(String.from("run"))
+  wrong.push(String.from("--port"))
+  wrong.push(String.from("0"))
+  assert_eq(cli.dispatch(Site {}, config(), none, wrong), 2)
+}
+
+// a session cookie sealed by Yoke 0.9.0 with this secret, valid for a century
+test "a session of 0.9.0 is still read" {
+  let cookie = fs.read_to_string("tests/fixtures/session-0.9.0.txt").unwrap()
+  var client = testing.client(Site {}, config())
+  var sent = headers("Cookie", "session={cookie}")
+  let page = client.request_with("GET", "/who", sent, "", "")
+  assert(page.body.eq("ada"))
+}

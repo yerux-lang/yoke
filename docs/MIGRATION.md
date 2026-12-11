@@ -1,0 +1,26 @@
+# Migrating to 1.0
+
+From 0.9.0 there is nothing to change in the usual application; sessions stay signed in.
+
+## Before anything
+
+Use Yerux 2.1.2 or newer.
+
+## Changes since earlier releases
+
+| Since | What changed | What to do |
+|---|---|---|
+| 0.7.1 | answers that carry a session or a cookie are sent with `Cache-Control: no-store` | nothing |
+| 1.0 | `Config` has new fields (`values`, `trusted_hosts`, `trust_proxy`) | build it with `yoke.configure`, not a struct literal |
+| 1.0 | `run` of the command line takes `--host` and `--port` too | nothing |
+
+If your application uses Yurt's engine through `yoke_sql`, read
+[Yurt's migration guide](https://github.com/yerux-lang/yurt/blob/main/docs/MIGRATION.md): `db.open` refuses a
+second open of the same file since Yurt 0.9.
+
+## Worth adopting
+
+- Configuration classes (`yoke.Settings`) and settings of your own (`cfg.set`, `c.setting`).
+- `trusted_hosts` and `trust_proxy` behind a proxy, then `c.external_url` for links in mails.
+- `app.any_errorhandler`, and one per blueprint for APIs.
+- `cli.load_env(".env")`.

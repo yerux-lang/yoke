@@ -1,0 +1,64 @@
+import factory
+import state
+import yoke
+import yoke.testing
+import yoke_mail
+import yoke_sql
+import yurt.db
+
+fn client(data: view db.Database, mail: view yoke_mail.Mail) -> testing.Client<state.Tracker> {
+  let app = factory.create_app(yoke_sql.from(data), mail.handle()).unwrap()
+  return testing.client(move app, factory.config("a secret used only by the tests here"))
+}
+
+fn submit(client: mut testing.Client<state.Tracker>, form: view String, target: view String, fields: view List<(String, String)>) -> yoke.Response {
+  let _ = client.get(form)
+  var sent = List<(String, String)>.new()
+  sent.push((String.from("csrf_token"), client.session_value("_csrf").unwrap_or(String.new())))
+  for i in 0..fields.len() { sent.push((fields.at(i).0.clone(), fields.at(i).1.clone())) }
+  return client.post_form(target, sent)
+}
+
+fn pair(name: view String, value: view String) -> (String, String) { return (name.clone(), value.clone()) }
+
+fn account(name: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push(pair("name", name))
+  out.push(pair("email", "{name}@example.org"))
+  out.push(pair("password", "a long password"))
+  return move out
+}
+
+test "join, add a task and finish it" {
+  let data = db.test_database()
+  let mail = yoke_mail.memory("tracker@example.org")
+  var ada = client(data, mail)
+  assert_eq(ada.get("/tasks").status, 302)
+  assert_eq(submit(ada, "/join", "/join", account("ada")).status, 302)
+  assert_eq(mail.outbox().len(), 1)
+  var task = List<(String, String)>.new()
+  task.push(pair("title", "<write>"))
+  assert_eq(submit(ada, "/tasks", "/tasks", task).status, 302)
+  var headers = List<(String, String)>.new()
+  headers.push(pair("Accept-Language", "es"))
+  let page = ada.request_with("GET", "/tasks", headers, "", "")
+  assert(page.body.contains("Tus tareas") && page.body.contains("1 tarea pendiente") && page.body.contains("&lt;write&gt;"))
+  let none = List<(String, String)>.new()
+  assert_eq(submit(ada, "/tasks", "/tasks/1/done", none).status, 302)
+  let after = ada.get("/tasks")
+  assert(after.body.contains("0 open tasks"))
+
+  // someone else's task is not there for another user
+  var eve = client(data, mail)
+  assert_eq(submit(eve, "/join", "/join", account("eve")).status, 302)
+  assert_eq(submit(eve, "/tasks", "/tasks/1/done", none).status, 404)
+}
+
+test "the api answers JSON, errors included" {
+  let data = db.test_database()
+  var anyone = client(data, yoke_mail.memory("tracker@example.org"))
+  let stats = anyone.get("/api/stats")
+  assert(stats.body.contains("\"users\":0"))
+  let missing = anyone.get("/api/nothing")
+  assert_eq(missing.status, 404)
+}

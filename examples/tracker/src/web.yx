@@ -1,0 +1,149 @@
+// The `web` blueprint: join, sign in, the task list.
+import state
+import yoke
+import yoke_limiter
+import yoke_login
+import yoke_sql
+import yoke_wtf
+import yurt.db
+import std.crypto
+import std.json
+
+fn join_form() -> yoke_wtf.Form {
+  return yoke_wtf.form()
+    .text("name").required().length(2, 32)
+    .email("email").required()
+    .password("password").required().length(8, 100)
+}
+
+fn login_form() -> yoke_wtf.Form {
+  return yoke_wtf.form().text("name").required().password("password").required()
+}
+
+fn page(c: mut yoke.Context, title: view String, form: view String) -> Result<yoke.Response, yoke.Abort> {
+  var data = json.record()
+  data.put_str("title", title)
+  data.put_str("form", form)
+  return c.render("form.html", data.value())
+}
+
+fn join(site: view state.Tracker, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let form = join_form()
+  var shown = form.empty()
+  if c.method.eq("POST") {
+    var bound = form.validate(c)
+    if bound.is_valid() && site.data.engine().first("user", "name", bound.text("name")).is_some() { bound.reject("name", "already taken") }
+    if bound.is_valid() {
+      let id = site.data.add("user", yoke_sql.form_values(c, ["name", "email", "password"]))?
+      let _ = yoke_login.login_user(c, "{id}", false)?
+      let message = site.mail.message(bound.text("email"), "Welcome", "Your account is ready.")
+      match site.mail.send(message) {
+        Ok(_) => {}
+        Err(why) => { c.warn(why) }
+      }
+      return c.redirect_to("tasks.list")
+    }
+    shown = move bound
+  }
+  let html = form.render(c, shown, "/join", "Join")?
+  return page(c, "Join", html)
+}
+
+fn sign_in(site: view state.Tracker, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let form = login_form()
+  var shown = form.empty()
+  if c.method.eq("POST") {
+    var bound = form.validate(c)
+    // five attempts a minute for each name, counted before the password is checked
+    let wait = site.limits.hit("login|{bound.text("name").to_lower()}", 5, 60)
+    if wait > 0 { return Ok(yoke_limiter.too_many(wait)) }
+    if bound.is_valid() {
+      match site.data.engine().first("user", "name", bound.text("name")) {
+        Some(row) => {
+          if crypto.verify_password(bound.text("password"), row.text("password")) {
+            let _ = yoke_login.login_user(c, "{row.id}", false)?
+            return Ok(yoke.redirect(yoke_login.next_url(c, "/tasks")))
+          }
+        }
+        None => {}
+      }
+      bound.reject("password", "wrong name or password")
+    }
+    shown = move bound
+  }
+  let action = c.path.clone()
+  let html = form.render(c, shown, action, "Sign in")?
+  return page(c, "Sign in", html)
+}
+
+fn sign_out(_site: view state.Tracker, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  yoke_login.logout_user(c)
+  return c.redirect_to("login")
+}
+
+// the id of the signed-in user
+pub fn user_id(c: view yoke.Context) -> Result<Int, yoke.Abort> {
+  let text = yoke_login.required(c)?
+  var id = 0
+  if !text.parse_int(id) { return Err(yoke.abort(401)) }
+  return Ok(id)
+}
+
+fn tasks(site: view state.Tracker, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let owner = user_id(c)?
+  if c.method.eq("POST") {
+    var values = yoke_sql.form_values(c, ["title"])
+    values.push((String.from("owner"), "{owner}"))
+    let _ = site.data.add("task", values)?
+    changed(site, owner, "added")
+    return c.redirect_to("tasks.list")
+  }
+  let rows = match site.data.query("task").filter("owner", "{owner}").order_by("id").all() {
+    Ok(found) => { found.clone() }
+    Err(why) => { return Err(yoke.abort_with(500, why)) }
+  }
+  var items = List<json.Value>.new()
+  var open = 0
+  for i in 0..rows.len() {
+    var item = json.record()
+    item.put_int("id", rows.at(i).id)
+    item.put_str("title", rows.at(i).text("title"))
+    item.put_bool("done", rows.at(i).flag("done"))
+    if !rows.at(i).flag("done") { open = open + 1 }
+    items.push(item.value())
+  }
+  var data = json.record()
+  data.put("tasks", json.Value.Arr(move items))
+  data.put_str("heading", site.words.get().gettext(c, "heading"))
+  data.put_str("summary", site.words.get().ngettext(c, "open", open))
+  return c.render("tasks.html", data.value())
+}
+
+// the owner's open pages hear of it, and the cached counts are dropped
+pub fn changed(site: view state.Tracker, owner: Int, what: view String) {
+  let _ = site.live.send("user:{owner}", what)
+  site.cache.clear()
+}
+
+fn finish(site: view state.Tracker, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let owner = user_id(c)?
+  let row = site.data.get_or_404("task", c.view_int("id"))?
+  if row.int("owner") != owner { return Err(yoke.abort(404)) }
+  var values = List<(String, String)>.new()
+  values.push((String.from("done"), String.from("true")))
+  let _ = site.data.change("task", row.id, values)?
+  changed(site, owner, "done")
+  return c.redirect_to("tasks.list")
+}
+
+pub fn register_account(app: mut yoke.App<state.Tracker>) {
+  app.route("GET,POST", "/join", "join", join)
+  app.route("GET,POST", "/login", "login", sign_in)
+  app.post("/logout", "logout", sign_out)
+}
+
+pub fn register_tasks(app: mut yoke.App<state.Tracker>) {
+  yoke_login.guard(app, "login")
+  app.route("GET,POST", "", "list", tasks)
+  app.post("/<int:id>/done", "done", finish)
+}

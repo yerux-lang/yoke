@@ -1,0 +1,15 @@
+[package]
+name = "tracker"
+version = "1.0.0-rc1"
+
+[dependencies]
+yoke = { path = "../.." }
+yoke_babel = { path = "../../extensions/yoke_babel" }
+yoke_caching = { path = "../../extensions/yoke_caching" }
+yoke_cors = { path = "../../extensions/yoke_cors" }
+yoke_limiter = { path = "../../extensions/yoke_limiter" }
+yoke_login = { path = "../../extensions/yoke_login" }
+yoke_mail = { path = "../../extensions/yoke_mail" }
+yoke_sql = { path = "../../extensions/yoke_sql" }
+yoke_wtf = { path = "../../extensions/yoke_wtf" }
+yurt = { git = "https://github.com/yerux-lang/yurt.git" }

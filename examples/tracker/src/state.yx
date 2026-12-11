@@ -1,0 +1,36 @@
+// What every request shares, and the tables.
+import yoke_babel
+import yoke_caching
+import yoke_limiter
+import yoke_mail
+import yoke_sql
+import yoke.rooms
+import yurt.db
+
+pub struct Tracker {
+  data: yoke_sql.Db,
+  limits: yoke_limiter.Limiter,
+  cache: yoke_caching.Caching,
+  mail: yoke_mail.Mail,
+  words: Shared<yoke_babel.Babel>,
+  live: rooms.Rooms,
+}
+
+pub fn plan() -> List<db.Migration> {
+  var user = List<db.Field>.new()
+  user.push(db.text("name").distinct().limit(32))
+  user.push(db.email("email"))
+  user.push(db.password("password"))
+
+  var task = List<db.Field>.new()
+  task.push(db.text("title").limit(120))
+  task.push(db.reference("owner", "user").indexed())
+  task.push(db.boolean("done"))
+
+  var ops = List<db.Op>.new()
+  ops.push(db.Op.CreateModel(String.from("user"), move user))
+  ops.push(db.Op.CreateModel(String.from("task"), move task))
+  var steps = List<db.Migration>.new()
+  steps.push(db.migration("tracker_0001", move ops))
+  return move steps
+}

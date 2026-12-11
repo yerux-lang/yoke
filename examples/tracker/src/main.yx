@@ -1,0 +1,71 @@
+// `run [--host H] [--port P]`, `routes`, `config`, `db upgrade`, ... Settings come from `.env` and `YOKE_*`.
+import factory
+import state
+import yoke
+import yoke.cli
+import yoke.testing
+import yoke_mail
+import yoke_sql
+import yurt.migrations
+import std.env
+
+fn main() { env.exit(run()) }
+
+fn database(_site: view state.Tracker, args: view List<String>) -> Int {
+  // the tables of the application that is open
+  return yoke_sql.manage(_site.data, state.plan(), migrations.models(), args)
+}
+
+fn run() -> Int {
+  let args = env.args()
+  if args.len() == 1 { return demonstrate() }
+  match cli.load_env(".env") {
+    Ok(_) => {}
+    Err(problem) => { print(problem); return 2 }
+  }
+  let secret = match env.get("TRACKER_SECRET_KEY") {
+    Some(found) => { move found }
+    None => { print("set TRACKER_SECRET_KEY to a secret of at least 32 bytes"); return 2 }
+  }
+  var cfg = factory.config(secret)
+  if env.get("YOKE_ENV").unwrap_or(String.new()).eq("production") {
+    cfg.from_object(factory.Production {})
+  } else {
+    cfg.from_object(factory.Development {})
+  }
+  match cfg.from_env() {
+    Ok(_) => {}
+    Err(problem) => { print(problem); return 2 }
+  }
+  let data = match yoke_sql.open("tracker.db") {
+    Ok(found) => { move found }
+    Err(problem) => { print(problem); return 1 }
+  }
+  let mail = match yoke_mail.from_env("tracker@example.org") {
+    Ok(found) => { move found }
+    Err(problem) => { print(problem); return 2 }
+  }
+  let app = match factory.create_app(move data, move mail) {
+    Ok(made) => { move made }
+    Err(problem) => { print(problem); return 1 }
+  }
+  var commands = List<cli.Command<state.Tracker>>.new()
+  commands.push(cli.command<state.Tracker>("db", "upgrade | current | history | dump FILE | restore FILE", database))
+  var rest = List<String>.new()
+  for i in 1..args.len() { rest.push(args.at(i).clone()) }
+  return cli.dispatch(move app, move cfg, commands, rest)
+}
+
+// without arguments: the numbers of an empty tracker, in memory
+fn demonstrate() -> Int {
+  match factory.create_app(yoke_sql.memory(), yoke_mail.memory("tracker@example.org")) {
+    Ok(app) => {
+      var client = testing.client(move app, factory.config("only for a request made in process, no secret"))
+      let answer = client.get("/api/stats")
+      print(answer.body)
+      if answer.status == 200 { return 0 }
+    }
+    Err(problem) => { print(problem) }
+  }
+  return 1
+}

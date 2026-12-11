@@ -1,5 +1,7 @@
-// The command line of an application, as the `flask` command: `run`, `routes` and the application's own.
+// The command line of an application, as the `flask` command: `run`, `routes`, `config` and the application's own.
 import yoke
+import std.env
+import std.fs
 
 pub struct Command<S> { name: String, help: String, run: fn(view S, view List<String>) -> Int }
 
@@ -7,9 +9,73 @@ pub fn command<S>(name: view String, help: view String, run: fn(view S, view Lis
   return Command<S> { name: name.clone(), help: help.clone(), run: move run }
 }
 
+const RUN_USAGE: Text = "run [PORT] | run [--host ADDRESS] [--port PORT]"
+
 fn usage<S>(commands: view List<Command<S>>) {
-  print("commands:\n  run [PORT]  serve on 127.0.0.1 (5000)\n  routes      list the routes")
+  print("commands:\n  {RUN_USAGE}  serve (127.0.0.1:5000)\n  routes        list the routes\n  config        show the settings\n  help [NAME]   this text, or a command's")
   for i in 0..commands.len() { print("  {commands.at(i).name}  {commands.at(i).help}") }
+}
+
+/// Set the variables of a `.env` file (`NAME=value` lines; `#` comments; quotes are removed) that are not set
+/// already, as `flask` does; how many. A missing file sets none. Call it before reading the settings.
+pub fn load_env(path: view String) -> Result<Int, String> {
+  if !fs.exists(path) { return Ok(0) }
+  let source = fs.read_to_string(path).map_err(|problem| problem.message.clone())?
+  let lines = source.split("\n")
+  var set = 0
+  for i in 0..lines.len() {
+    var line = String.from(lines.at(i).trim())
+    if line.is_empty() || line.starts_with("#") { continue }
+    if line.starts_with("export ") { line = String.from(line.slice(7, line.len()).trim()) }
+    let equals = line.find("=")
+    if equals <= 0 { return Err("{path}:{i + 1}: expected NAME=value") }
+    let name = String.from(line.slice(0, equals).trim())
+    var value = String.from(line.slice(equals + 1, line.len()).trim())
+    if value.len() >= 2 && ((value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'"))) {
+      value = value.slice(1, value.len() - 1)
+    }
+    if env.get(name).is_some() { continue }
+    if env.set(name, value).is_err() { return Err("{path}:{i + 1}: cannot set {name}") }
+    set = set + 1
+  }
+  return Ok(set)
+}
+
+// the address and port of `run`, None for wrong usage
+fn listening(args: view List<String>) -> Option<(String, Int)> {
+  var host = String.from("127.0.0.1")
+  var port = 5000
+  var i = 0
+  while i < args.len() {
+    let word = args.at(i).clone()
+    if word.eq("--host") && i + 1 < args.len() {
+      host = args.at(i + 1).clone()
+      i = i + 2
+    } else if word.eq("--port") && i + 1 < args.len() {
+      if !args.at(i + 1).parse_int(port) { return None }
+      i = i + 2
+    } else if args.len() == 1 && word.parse_int(port) {
+      i = i + 1
+    } else { return None }
+  }
+  if port < 1 || port > 65535 { return None }
+  return Some((move host, port))
+}
+
+// the settings, one per line, without the secret
+fn show(cfg: view yoke.Config) {
+  print("secret_key = ({cfg.secret_key.len()} bytes, not shown)")
+  print("static_folder = {cfg.static_folder}\ntemplate_folder = {cfg.template_folder}")
+  print("session_cookie = {cfg.session_cookie}\nsession_lifetime_s = {cfg.session_lifetime_s}")
+  print("secure_cookies = {cfg.secure_cookies}\ncsrf = {cfg.csrf}\nmax_body = {cfg.max_body}")
+  print("log_level = {cfg.log_level}\naccess_log = {cfg.access_log}\nmax_sockets = {cfg.max_sockets}")
+  print("trusted_hosts = {cfg.trusted_hosts.join(",")}\ntrust_proxy = {cfg.trust_proxy}")
+  for i in 0..cfg.values.len() {
+    let name = cfg.values.at(i).0.clone()
+    let lower = name.to_lower()
+    let hidden = lower.contains("secret") || lower.contains("password") || lower.contains("token") || lower.contains("key")
+    if hidden { print("app.{name} = (not shown)") } else { print("app.{name} = {cfg.values.at(i).1}") }
+  }
 }
 
 /// Runs `args` (a command and its arguments) and returns the exit code: 2 for wrong usage.
@@ -18,20 +84,33 @@ pub fn dispatch<S: yoke.Application>(app: S, cfg: yoke.Config, commands: view Li
   let name = args.at(0).clone()
   var rest = List<String>.new()
   for i in 1..args.len() { rest.push(args.at(i).clone()) }
-  if name.eq("run") && rest.len() <= 1 {
-    var port = 5000
-    if rest.len() == 1 && (!rest.at(0).parse_int(port) || port < 1 || port > 65535) {
-      print("run: the port is a number from 1 to 65535")
-      return 2
+  if name.eq("run") {
+    match listening(rest) {
+      Some(address) => { return yoke.run_at(move app, move cfg, address.0, address.1) }
+      None => { print("usage: {RUN_USAGE}"); return 2 }
     }
-    return yoke.run(move app, move cfg, port)
   }
   if name.eq("routes") && rest.is_empty() {
     let routes = yoke.route_list(app)
     for i in 0..routes.len() { print(routes.at(i)) }
     return 0
   }
-  if name.eq("help") { usage(commands); return 0 }
+  if name.eq("config") && rest.is_empty() {
+    show(cfg)
+    return 0
+  }
+  if name.eq("help") {
+    if rest.len() == 1 {
+      for i in 0..commands.len() {
+        if commands.at(i).name.eq(rest.at(0)) {
+          print("{commands.at(i).name}  {commands.at(i).help}")
+          return 0
+        }
+      }
+    }
+    usage(commands)
+    return if rest.is_empty() { 0 } else { 2 }
+  }
   for i in 0..commands.len() {
     if commands.at(i).name.eq(name) { return commands.at(i).run(app, rest) }
   }

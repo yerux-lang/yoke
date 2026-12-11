@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 python3 -I docs/check_snippets.py
+# the public API is what docs/API.txt says (regenerate with `bash tools/api.sh > docs/API.txt`)
+diff -u docs/API.txt <(bash tools/api.sh)
 yerux test src tests
 for manifest in extensions/*/yerux.toml; do
   (cd "${manifest%/yerux.toml}" && yerux test src tests)
@@ -14,3 +16,4 @@ for manifest in examples/*/yerux.toml; do
     yerux run src/main.yx
   )
 done
+(cd bench && yerux build src/main.yx -o "$(mktemp -d)/bench")

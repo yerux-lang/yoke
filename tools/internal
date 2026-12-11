@@ -1,0 +1,5 @@
+# public only so that the modules of the library or its extensions can call them: not part of the API
+^template: 
+: Server\.fn (begin|build|context|failed|finish|gate|matched|run_view)\(
+: Client\.fn keep\(
+: Context\.fn pending\(

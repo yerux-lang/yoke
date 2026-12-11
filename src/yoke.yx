@@ -196,6 +196,18 @@ pub struct Config {
   access_log: Bool,
   /// WebSocket connections open at once; `run` starts a thread for each besides the ones for requests
   max_sockets: Int,
+  /// the application's own settings, as the other keys of Flask's `app.config`; see `set` and `c.setting`
+  values: List<(String, String)>,
+  /// when not empty, the only `Host` values answered (without the port); others get 400
+  trusted_hosts: List<String>,
+  /// believe `X-Forwarded-Host` and `X-Forwarded-Proto`: only behind a proxy that sets them
+  trust_proxy: Bool,
+}
+
+/// A configuration class, as `app.config.from_object`: a type whose `apply` changes the settings. Give
+/// production, development and testing one each.
+pub trait Settings {
+  fn apply(view self, cfg: mut Config)
 }
 
 pub fn configure(secret_key: view String) -> Config {
@@ -212,14 +224,17 @@ pub fn configure(secret_key: view String) -> Config {
     log_level: String.from("info"),
     access_log: false,
     max_sockets: 32,
+    values: List<(String, String)>.new(),
+    trusted_hosts: List<String>.new(),
+    trust_proxy: false,
   }
 }
 
-struct Settings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool> }
 
-derive FromConfig for Settings
+derive FromConfig for FileSettings
 
-fn apply(c: mut Config, found: view Settings) -> Result<Bool, String> {
+fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
   if found.session_lifetime.unwrap_or(c.session_lifetime_s) <= 0 { return Err("session_lifetime must be positive") }
   if found.max_body.unwrap_or(c.max_body) <= 0 { return Err("max_body must be positive") }
   match found.log_level {
@@ -244,16 +259,41 @@ impl Config {
   /// Settings from the `[yoke]` table of a TOML file; `YOKE_SECRET_KEY` and the like in the environment win.
   fn from_toml(mut self, file: view String) -> Result<Bool, String> {
     let source = config.load(file)?
-    let found = Settings.from_config(source, "yoke", "YOKE")?
+    let found = FileSettings.from_config(source, "yoke", "YOKE")?
     return apply(self, found)
   }
 
-  /// Apply typed YOKE_* overrides to the current config.
+  /// Apply typed YOKE_* overrides to the current config, and keep each `YOKE_APP_<NAME>` as the setting
+  /// `<name>` (in lower case).
   fn from_env(mut self) -> Result<Bool, String> {
     let source = config.Config { document: String.new() }
-    let found = Settings.from_config(source, "yoke", "YOKE")?
-    return apply(self, found)
+    let found = FileSettings.from_config(source, "yoke", "YOKE")?
+    let _ = apply(self, found)?
+    let variables = env.vars()
+    for i in 0..variables.len() {
+      let name = variables.at(i).0.clone()
+      if name.starts_with("YOKE_APP_") && name.len() > 9 {
+        let key = name.slice(9, name.len()).to_lower()
+        self.set(key, variables.at(i).1)
+      }
+    }
+    return Ok(true)
   }
+
+  /// A setting of your own, replacing the one of that name.
+  fn set(mut self, name: view String, value: view String) {
+    var kept = List<(String, String)>.new()
+    for i in 0..self.values.len() {
+      if !self.values.at(i).0.eq(name) { kept.push((self.values.at(i).0.clone(), self.values.at(i).1.clone())) }
+    }
+    kept.push((name.clone(), value.clone()))
+    self.values = move kept
+  }
+
+  fn get(view self, name: view String) -> Option<String> { return first(self.values, name) }
+
+  /// Apply a configuration class: `cfg.from_object(Production {})`.
+  fn from_object<T: Settings>(mut self, object: view T) { object.apply(self) }
 
   /// Settings of the environment named by `YOKE_ENV` ("development" without it): `config.toml` of `directory`,
   /// then `config.<environment>.toml` over it, then the `YOKE_*` variables. Either file may be missing.
@@ -640,6 +680,20 @@ impl < S > App<S> {
     self.error_views.push(move view_fn)
   }
 
+  /// `errorhandler(Exception)`: the page of every error status that has no handler of its own.
+  fn any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
+    self.error_scopes.push(String.new())
+    self.error_codes.push(0)
+    self.error_views.push(move view_fn)
+  }
+
+  /// `any_errorhandler` for one blueprint; the closest blueprint wins, and in one the handler of the status.
+  fn blueprint_any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
+    self.error_scopes.push(self.name.clone())
+    self.error_codes.push(0)
+    self.error_views.push(move view_fn)
+  }
+
   /// The page of an error status raised in the views and hooks of one blueprint; the closest blueprint wins
   /// over the application. A URL that matches no route belongs to the application.
   fn blueprint_errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
@@ -687,6 +741,8 @@ pub struct Context {
   /// (directory, name, download name) of the file that replaces the answer
   file: Option<(String, String, String)>,
   deferred: List<fn(mut Response)>,
+  settings: List<(String, String)>,
+  trust_proxy: Bool,
 }
 
 fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -704,6 +760,39 @@ fn or_empty(found: Option<String>) -> String {
 }
 
 impl Context {
+  /// A setting of the application (`Config.set`).
+  fn setting(view self, name: view String) -> Option<String> { return first(self.settings, name) }
+
+  /// The host the client asked for, with its port when it sent one; with `trust_proxy`, what the proxy says.
+  fn host(view self) -> String {
+    if self.trust_proxy {
+      match self.header("x-forwarded-host") {
+        Some(found) => { return move found }
+        None => {}
+      }
+    }
+    return or_empty(self.header("host"))
+  }
+
+  /// "https" when a trusted proxy says so, else "http".
+  fn scheme(view self) -> String {
+    if self.trust_proxy && or_empty(self.header("x-forwarded-proto")).eq("https") { return String.from("https") }
+    return String.from("http")
+  }
+
+  /// `url_for` with `_external=True`: the whole address of a route. The host comes from the request, so set
+  /// `trusted_hosts` before putting such an address in a mail.
+  fn external_url(view self, endpoint: view String, params: view List<(String, String)>) -> Result<String, Abort> {
+    let path = self.url_params(endpoint, params)?
+    let host = self.host()
+    for i in 0..host.len() {
+      let b = host.byte(i)
+      if b <= 32 || b == 47 || b == 92 || b == 64 || b == 63 || b == 35 || b == 127 { return Err(abort_with(400, "invalid host")) }
+    }
+    if host.is_empty() { return Err(abort_with(400, "the request has no host")) }
+    return Ok("{self.scheme()}://{host}{path}")
+  }
+
   /// A query parameter.
   fn arg(view self, name: view String) -> Option<String> { return first(self.args, name) }
 
@@ -1277,6 +1366,8 @@ impl < S: Application > Server<S> {
       shared_data: List<json.Member>.new(),
       file: None,
       deferred: List<fn(mut Response)>.new(),
+      settings: self.cfg.values.clone(),
+      trust_proxy: self.cfg.trust_proxy,
     })
   }
 
@@ -1291,12 +1382,17 @@ impl < S: Application > Server<S> {
     if a.status >= 500 { c.error("{a.status} {a.message}") }
     let found = applying(app.error_scopes, c.endpoint)
     var chosen = -1
-    var depth = -1
+    // deeper blueprints first, and within one the handler of the status before the catch-all
+    var best = -1
     for k in 0..found.len() {
       let i = found.at(k)
-      if app.error_codes.at(i) == a.status && depth_of(app.error_scopes.at(i)) > depth {
+      let code = app.error_codes.at(i)
+      if code != a.status && code != 0 { continue }
+      var rank = depth_of(app.error_scopes.at(i)) * 2
+      if code == a.status { rank = rank + 1 }
+      if rank > best {
         chosen = i
-        depth = depth_of(app.error_scopes.at(i))
+        best = rank
       }
     }
     if chosen >= 0 {
@@ -1403,6 +1499,20 @@ impl < S: Application > Server<S> {
   }
 }
 
+fn trusted(cfg: view Config, req: view server.Request) -> Bool {
+  if cfg.trusted_hosts.is_empty() { return true }
+  var host = String.new()
+  if cfg.trust_proxy { host = server.header(req, "x-forwarded-host").unwrap_or(String.new()) }
+  if host.is_empty() { host = server.header(req, "host").unwrap_or(String.new()) }
+  // "[::1]:80" and "name:80" without the port
+  let bracket = host.find("]")
+  if bracket >= 0 { host = host.slice(0, bracket + 1) } else {
+    let colon = host.find(":")
+    if colon >= 0 { host = host.slice(0, colon) }
+  }
+  return cfg.trusted_hosts.contains(host.to_lower())
+}
+
 // an answer that was made whole, sent through a stream: its headers other than the content type are lost
 fn send_whole(out: mut server.Stream, answer: view Response) {
   var kind = String.from("text/plain; charset=utf-8")
@@ -1417,6 +1527,7 @@ impl < S: Application > server.Handler for Server<S> {
     if !self.cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
       return server.static_file(req, self.cfg.static_folder, req.path.slice(8, req.path.len()))
     }
+    if !trusted(self.cfg, req) { return server.text(400, "unknown host") }
     let app = self.build()
     var c = match self.begin(app, req) {
       Ok(found) => { move found }
@@ -1623,15 +1734,18 @@ pub fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListe
 
 /// Serves on 127.0.0.1 until the process is stopped; the exit code.
 pub fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int {
-  let address = match net.address("127.0.0.1", port) {
-    Ok(value) => { move value }
-    Err(_) => { print("bad port"); return 2 }
-  }
+  return run_at(move app, move cfg, "127.0.0.1", port)
+}
+
+/// `run` on another address, such as "0.0.0.0": put a proxy with TLS in front of anything but the loopback.
+pub fn run_at<S: Application>(app: S, cfg: Config, host: view String, port: Int) -> Int {
+  if port < 1 || port > 65535 { print("bad port"); return 2 }
+  let address = net.SocketAddr { ip: host.clone(), port: port }
   let listener = match net.listen(address) {
     Ok(value) => { move value }
     Err(problem) => { print(problem.message); return 1 }
   }
-  print(" * Running on http://127.0.0.1:{port}")
+  print(" * Running on http://{host}:{port}")
   match serve_on(move app, move cfg, listener, server.stop_handle()) {
     Ok(_) => { return 0 }
     Err(problem) => { print(problem); return 2 }

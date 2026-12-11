@@ -1,0 +1,46 @@
+// The `api` blueprint, public numbers only: cached, readable from other sites, with JSON errors; and the
+// live updates over WebSocket.
+import state
+import web
+import yoke
+import std.json
+
+fn counts(site: view state.Tracker, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let data = site.data.engine()
+  let body = site.cache.remember("stats", 30, || {
+    var record = json.record()
+    record.put_int("users", data.count("user"))
+    record.put_int("tasks", data.count("task"))
+    return record.to_json()
+  })
+  return Ok(yoke.make_response(body, 200, "application/json"))
+}
+
+fn errors(_site: view state.Tracker, _c: mut yoke.Context, a: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  var record = json.record()
+  record.put_int("error", a.status)
+  return Ok(yoke.jsonify(record.value()))
+}
+
+pub fn register(app: mut yoke.App<state.Tracker>) {
+  app.get("/stats", "stats", counts)
+  app.blueprint_any_errorhandler(errors)
+}
+
+// "added" and "done", to every open page of the signed-in user
+pub fn updates(site: view state.Tracker, c: mut yoke.Context, ws: mut yoke.Socket) -> Result<Bool, yoke.Abort> {
+  let owner = web.user_id(c)?
+  let member = site.live.join("user:{owner}")
+  while ws.open() {
+    match ws.receive(100) {
+      Closed(_) => { break }
+      _ => {}
+    }
+    let waiting = site.live.take(member)
+    for i in 0..waiting.len() {
+      if !ws.send_text(waiting.at(i)) { break }
+    }
+  }
+  site.live.leave(member)
+  return Ok(true)
+}

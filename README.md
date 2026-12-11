@@ -1,6 +1,10 @@
 # Yoke
 
-A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.1.2 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand. Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.1.2 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
+
+[Deploying](docs/DEPLOY.md) · [API](docs/API.txt) · [Stability](docs/STABILITY.md) ·
+[Migrating to 1.0](docs/MIGRATION.md) · [Benchmarks](docs/BENCHMARKS.md) ·
+[Tracker](examples/tracker/README.md), the large example. Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
 
 ```toml
 [dependencies]
@@ -191,6 +195,21 @@ yoke_login = { path = "../yoke/extensions/yoke_login" }
 Yerux takes a git dependency from the root of a repository, so for now the extensions are used from a checkout
 of this one. [examples/members](examples/members) uses the first five.
 
+## Configuration classes, hosts and the command line
+
+```
+impl yoke.Settings for Production { fn apply(view self, cfg: mut yoke.Config) { cfg.secure_cookies = true } }
+cfg.from_object(Production {})
+cfg.set("name", "My site")            // a view reads c.setting("name")
+cfg.trusted_hosts.push("example.org") // others get 400
+cfg.trust_proxy = true                // c.host(), c.scheme() and c.external_url() follow X-Forwarded-*
+let _ = cli.load_env(".env")?
+```
+
+`cli.dispatch` has `run [--host H] [--port P]`, `routes`, `config` (secrets hidden), `help` and your commands.
+A trailing slash in a path is optional: `/docs` and `/docs/` are the same route. `app.any_errorhandler` takes
+every error without a handler of its own, and `blueprint_any_errorhandler` does it for one blueprint.
+
 ## Application factory
 
 An application is a value, so a factory is a function that makes it from what it depends on:
@@ -209,16 +228,16 @@ factory different things. See the [tutorial](docs/tutorial/01-factory.md).
 
 | Area | Covered | Pending |
 |---|---|---|
-| Routing | verbs, `int`/`float`/`uuid`/`path` converters, nested blueprints, `url_value_preprocessor`, `OPTIONS` | strict slashes, host and subdomain rules, custom converters, `url_defaults`, `_external` and `_anchor` URLs |
-| Views | functions, view classes, error handlers (also per blueprint), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
-| Request and response | args, form, files, JSON, headers, cookies, downloads | remote address, host, trusted hosts, proxy headers |
+| Routing | verbs, `int`/`float`/`uuid`/`path` converters, nested blueprints, `url_value_preprocessor`, `OPTIONS`, external URLs | strict slashes (a final slash is optional), subdomain rules, custom converters, `url_defaults`, `_anchor` |
+| Views | functions, view classes, error handlers (by status and catch-all, also per blueprint), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
+| Request and response | args, form, files, JSON, headers, cookies, downloads, host, trusted hosts, proxy headers | remote address (not given by the standard server) |
 | Templates | inheritance, include, macros, filters, context processors | arithmetic, `call` blocks, custom filters and globals, `render_template_string` |
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
-| Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |
-| Command line | `run`, `routes`, custom commands | `shell`, `.env` files, reloader, debugger |
+| Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |
+| Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, reloader, debugger (Yerux is compiled) |
 | Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database with `db` commands, cache, mail, translations | a registry of extensions, installing one from this repository by git |
 | Testing | client with cookies and headers, session transactions | CLI runner |
 | Examples | hello, checks, todo, blog, flaskr (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions), start, chat (WebSocket), cookbook | JavaScript fetch, background tasks |
-| Docs | this README, getting started, tutorial, testing guide, cookbook, example READMEs | deployment guide |
+| Docs | this README, getting started, tutorial, testing guide, cookbook, deployment guide, API list, stability, migration, benchmarks, example READMEs | reference pages |
 
 See the [security policy](SECURITY.md) for deployment assumptions and private reporting.

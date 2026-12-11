@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>{{ heading }}</title>
+<h1>{{ heading }}</h1>
+<p>{{ summary }}</p>
+<ul>
+{% for task in tasks %}<li>{{ task.title }}{% if task.done %} ✓{% else %}
+<form method="post" action="{{ url_for('tasks.done', id=task.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Done</button></form>{% endif %}</li>{% endfor %}
+</ul>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input name="title" required maxlength="120"><button>Add</button></form>
+<form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Sign out</button></form>

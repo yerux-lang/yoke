@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.0-rc1
+
+Release candidate. Needs Yerux 2.1.2 or newer. See [Migrating to 1.0](docs/MIGRATION.md).
+
+- The public API, extensions included, is listed in `docs/API.txt`, checked by `check.sh`; stability policy in
+  `docs/STABILITY.md`.
+- Configuration classes (`yoke.Settings`, `from_object`), settings of your own (`set`, `c.setting`,
+  `YOKE_APP_*`), `trusted_hosts`, `trust_proxy`, `c.host`, `c.scheme`, `c.external_url`.
+- Command line: `run --host/--port`, `config`, `help NAME`, `cli.load_env`; `yoke.run_at`.
+- `any_errorhandler` and `blueprint_any_errorhandler`.
+- Guides: deploying, migrating, benchmarks (`bench/`).
+- Large example `tracker`.
+- Upgrade test: a session signed by 0.9.0 is read.
+- Extensions are 1.0.0-rc1 too.
+
 ## 0.9.0
 
 Needs Yerux 2.1.2 or newer.

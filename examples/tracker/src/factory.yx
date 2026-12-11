@@ -1,0 +1,75 @@
+// The application factory and the configuration classes.
+import api
+import state
+import web
+import yoke
+import yoke_babel
+import yoke_caching
+import yoke_cors
+import yoke_limiter
+import yoke_login
+import yoke_mail
+import yoke_sql
+import yoke.rooms
+import std.json
+
+pub struct Production {}
+impl yoke.Settings for Production {
+  fn apply(view self, cfg: mut yoke.Config) {
+    cfg.secure_cookies = true
+    cfg.trust_proxy = true
+    cfg.access_log = true
+  }
+}
+
+pub struct Development {}
+impl yoke.Settings for Development {
+  fn apply(view self, cfg: mut yoke.Config) { cfg.log_level = String.from("debug") }
+}
+
+pub fn config(secret: view String) -> yoke.Config {
+  var cfg = yoke.configure(secret)
+  cfg.template_folder = String.from("templates")
+  cfg.csrf = true
+  return move cfg
+}
+
+fn words() -> yoke_babel.Babel {
+  var babel = yoke_babel.babel("en")
+  babel.add("en", "heading", "Your tasks")
+  babel.add("en", "open.one", "{{count}} open task")
+  babel.add("en", "open.other", "{{count}} open tasks")
+  babel.add("es", "heading", "Tus tareas")
+  babel.add("es", "open.one", "{{count}} tarea pendiente")
+  babel.add("es", "open.other", "{{count}} tareas pendientes")
+  return move babel
+}
+
+/// The application on `data`, sending with `mail`.
+pub fn create_app(data: yoke_sql.Db, mail: yoke_mail.Mail) -> Result<state.Tracker, String> {
+  let _ = data.migrate(state.plan())?
+  return Ok(state.Tracker {
+    data: move data, limits: yoke_limiter.limiter(), cache: yoke_caching.memory(100, 30), mail: move mail,
+    words: Shared.new(words()), live: rooms.rooms(),
+  })
+}
+
+fn current(site: view state.Tracker, id: view String) -> Option<json.Value> {
+  var number = 0
+  if !id.parse_int(number) { return None }
+  let row = site.data.engine().get("user", number)?
+  return Some(json.Value.Str(row.text("name")))
+}
+
+impl yoke.Application for state.Tracker {
+  fn setup(view self, app: mut yoke.App<state.Tracker>) {
+    yoke_login.init(app, current)
+    var cors = yoke_cors.options(["*"])
+    cors.prefix = String.from("/api/")
+    yoke_cors.init(app, move cors)
+    web.register_account(app)
+    app.register_blueprint("/tasks", "tasks", web.register_tasks)
+    app.register_blueprint("/api", "api", api.register)
+    app.sock("/live", "live", api.updates)
+  }
+}

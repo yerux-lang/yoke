@@ -1,0 +1,263 @@
+cli: fn command<S>(name: view String, help: view String, run: fn(view S, view List<String>) -> Int) -> Command<S>
+cli: fn dispatch<S: yoke.Application>(app: S, cfg: yoke.Config, commands: view List<Command<S>>, args: view List<String>) -> Int
+cli: fn load_env(path: view String) -> Result<Int, String>
+cli: struct Command
+jwt: fn decode(token: view String, key: view String) -> Result<json.Value, String>
+jwt: fn encode(claims: view json.Value, key: view String, lifetime_s: Int) -> String
+rooms: Rooms.fn handle(view self) -> Rooms
+rooms: Rooms.fn join(view self, room: view String) -> Int
+rooms: Rooms.fn leave(view self, id: Int)
+rooms: Rooms.fn send(view self, room: view String, message: view String) -> Int
+rooms: Rooms.fn size(view self, room: view String) -> Int
+rooms: Rooms.fn take(view self, id: Int) -> List<String>
+rooms: fn rooms() -> Rooms
+rooms: struct Rooms
+testing: Client.fn cookie(view self, name: view String) -> Option<String>
+testing: Client.fn delete(mut self, target: view String) -> server.Response
+testing: Client.fn follow(mut self, answer: view server.Response) -> server.Response
+testing: Client.fn get(mut self, target: view String) -> server.Response
+testing: Client.fn patch_json(mut self, target: view String, value: view json.Value) -> server.Response
+testing: Client.fn post_form(mut self, target: view String, fields: view List < (String, String) >) -> server.Response
+testing: Client.fn post_json(mut self, target: view String, value: view json.Value) -> server.Response
+testing: Client.fn put_json(mut self, target: view String, value: view json.Value) -> server.Response
+testing: Client.fn request(mut self, method: view String, target: view String, content_type: view String, body: view String) -> server.Response
+testing: Client.fn request_with(mut self, method: view String, target: view String, headers: view List<(String, String)>, content_type: view String, body: view String) -> server.Response
+testing: Client.fn session_transaction(mut self, work: view fn(mut Session))
+testing: Client.fn session_value(view self, key: view String) -> Option<String>
+testing: Session.fn clear(mut self)
+testing: Session.fn get(view self, key: view String) -> Option<String>
+testing: Session.fn pop(mut self, key: view String)
+testing: Session.fn set(mut self, key: view String, value: view String)
+testing: fn client<S: yoke.Application>(app: S, cfg: yoke.Config) -> Client<S>
+testing: fn header(answer: view server.Response, name: view String) -> String
+testing: fn live<S: yoke.Application>(app: S, cfg: yoke.Config, visit: shared fn(Int) -> List<String>) -> List<String>
+testing: struct Client
+testing: struct Session
+yoke: App.fn add_view<V: View>(mut self, methods: Text, rule: Text, endpoint: Text, item: V)
+yoke: App.fn after_blueprint_request(mut self, hook: fn(view S, mut Context, mut Response))
+yoke: App.fn after_request(mut self, hook: fn(view S, mut Context, mut Response))
+yoke: App.fn any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
+yoke: App.fn before_blueprint_request(mut self, hook: fn(view S, mut Context) -> Result<Option<Response>, Abort>)
+yoke: App.fn before_request(mut self, hook: fn(view S, mut Context) -> Result<Option<Response>, Abort>)
+yoke: App.fn blueprint_any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
+yoke: App.fn blueprint_context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>))
+yoke: App.fn blueprint_errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
+yoke: App.fn connect(mut self, name: view String, receiver: fn(view S, view Context, view Event))
+yoke: App.fn context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>))
+yoke: App.fn csrf_exempt(mut self, name: view String)
+yoke: App.fn delete(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
+yoke: App.fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
+yoke: App.fn get(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
+yoke: App.fn log_sink(mut self, sink: fn(view S, view LogRecord))
+yoke: App.fn patch(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
+yoke: App.fn post(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
+yoke: App.fn put(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
+yoke: App.fn register_blueprint(mut self, url_prefix: Text, name: Text, register: fn(mut App<S>))
+yoke: App.fn route(mut self, methods: Text, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
+yoke: App.fn sock(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut websocket.Socket) -> Result<Bool, Abort>)
+yoke: App.fn stream(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>)
+yoke: App.fn teardown_blueprint_request(mut self, hook: fn(view S, view Context, view Response))
+yoke: App.fn teardown_request(mut self, hook: fn(view S, view Context, view Response))
+yoke: App.fn url_value_preprocessor(mut self, hook: fn(view S, mut Context))
+yoke: Application.fn setup(view self, app: mut App<Self>)
+yoke: Config.fn add_template(mut self, name: view String, source: view String)
+yoke: Config.fn from_env(mut self) -> Result<Bool, String>
+yoke: Config.fn from_environment(mut self, directory: view String) -> Result<String, String>
+yoke: Config.fn from_object<T: Settings>(mut self, object: view T)
+yoke: Config.fn from_toml(mut self, file: view String) -> Result<Bool, String>
+yoke: Config.fn get(view self, name: view String) -> Option<String>
+yoke: Config.fn set(mut self, name: view String, value: view String)
+yoke: Context.fn after_this_request(mut self, change: fn(mut Response))
+yoke: Context.fn arg(view self, name: view String) -> Option<String>
+yoke: Context.fn blueprint(view self) -> String
+yoke: Context.fn cookie(view self, name: view String) -> Option<String>
+yoke: Context.fn csrf_token(mut self) -> Result<String, Abort>
+yoke: Context.fn csrf_valid(view self) -> Bool
+yoke: Context.fn debug(mut self, message: view String)
+yoke: Context.fn delete_cookie(mut self, name: view String)
+yoke: Context.fn emit(mut self, name: view String, detail: view String)
+yoke: Context.fn error(mut self, message: view String)
+yoke: Context.fn external_url(view self, endpoint: view String, params: view List<(String, String)>) -> Result<String, Abort>
+yoke: Context.fn flash(mut self, message: view String)
+yoke: Context.fn flash_as(mut self, category: view String, message: view String)
+yoke: Context.fn form(view self, name: view String) -> String
+yoke: Context.fn g(view self, name: view String) -> Option<json.Value>
+yoke: Context.fn header(view self, name: view String) -> Option<String>
+yoke: Context.fn host(view self) -> String
+yoke: Context.fn info(mut self, message: view String)
+yoke: Context.fn is_json(view self) -> Bool
+yoke: Context.fn json_body(view self) -> Result<json.Value, Abort>
+yoke: Context.fn log_at(mut self, level: view String, message: view String)
+yoke: Context.fn redirect_to(view self, endpoint: view String) -> Result<Response, Abort>
+yoke: Context.fn render(mut self, name: view String, data: json.Value) -> Result<Response, Abort>
+yoke: Context.fn scheme(view self) -> String
+yoke: Context.fn send_from_directory(mut self, directory: view String, name: view String, download_name: view String) -> Result<Response, Abort>
+yoke: Context.fn session_clear(mut self)
+yoke: Context.fn session_get(view self, key: view String) -> Option<String>
+yoke: Context.fn session_pop(mut self, key: view String)
+yoke: Context.fn session_set(mut self, key: view String, value: view String)
+yoke: Context.fn set_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort>
+yoke: Context.fn set_g(mut self, name: view String, value: json.Value)
+yoke: Context.fn set_signed_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort>
+yoke: Context.fn setting(view self, name: view String) -> Option<String>
+yoke: Context.fn signed_cookie(view self, name: view String) -> Option<String>
+yoke: Context.fn url_for(view self, endpoint: view String) -> Result<String, Abort>
+yoke: Context.fn url_params(view self, endpoint: view String, params: view List < (String, String) >) -> Result<String, Abort>
+yoke: Context.fn url_with(view self, endpoint: view String, name: view String, value: view String) -> Result<String, Abort>
+yoke: Context.fn view_arg(view self, name: view String) -> String
+yoke: Context.fn view_int(view self, name: view String) -> Int
+yoke: Context.fn wants_json(view self) -> Bool
+yoke: Context.fn warn(mut self, message: view String)
+yoke: Settings.fn apply(view self, cfg: mut Config)
+yoke: View.fn before(view self, c: mut Context) -> Result<Option<Response>, Abort>
+yoke: View.fn delete(view self, c: mut Context) -> Result<Response, Abort>
+yoke: View.fn get(view self, c: mut Context) -> Result<Response, Abort>
+yoke: View.fn patch(view self, c: mut Context) -> Result<Response, Abort>
+yoke: View.fn post(view self, c: mut Context) -> Result<Response, Abort>
+yoke: View.fn put(view self, c: mut Context) -> Result<Response, Abort>
+yoke: const MESSAGE_FLASHED: Text
+yoke: const REQUEST_FAILED: Text
+yoke: const REQUEST_FINISHED: Text
+yoke: const REQUEST_STARTED: Text
+yoke: const TEMPLATE_RENDERED: Text
+yoke: fn abort(code: Int) -> Abort
+yoke: fn abort_json(code: Int, value: view json.Value) -> Abort
+yoke: fn abort_with(code: Int, message: view String) -> Abort
+yoke: fn configure(secret_key: view String) -> Config
+yoke: fn escape(s: view String) -> String
+yoke: fn header(answer: mut Response, name: view String, value: view String)
+yoke: fn html(body: view String) -> Response
+yoke: fn json_response(value: view json.Value) -> Response
+yoke: fn jsonify(value: view json.Value) -> Response
+yoke: fn jsonify_status(code: Int, value: view json.Value) -> Response
+yoke: fn local_redirect(location: view String) -> Response
+yoke: fn make_response(body: view String, code: Int, content_type: Text) -> Response
+yoke: fn open_session(cookie: view String, cfg: view Config) -> Map<String, String>
+yoke: fn redirect(location: view String) -> Response
+yoke: fn redirect_instead(location: view String) -> Abort
+yoke: fn redirect_with(location: view String, code: Int) -> Response
+yoke: fn route_list<S: Application>(app: view S) -> List<String>
+yoke: fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int
+yoke: fn run_at<S: Application>(app: S, cfg: Config, host: view String, port: Int) -> Int
+yoke: fn save_upload(part: view server.Part, directory: view String, max_bytes: Int) -> Result<String, Abort>
+yoke: fn seal_session(values: view Map<String, String>, cfg: view Config) -> String
+yoke: fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListener, stop: server.Stop) -> Result<Bool, String>
+yoke: fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String>
+yoke: fn status(code: Int, answer: Response) -> Response
+yoke: fn text(body: view String) -> Response
+yoke: struct Abort
+yoke: struct App
+yoke: struct Config
+yoke: struct Context
+yoke: struct Event
+yoke: struct LogRecord
+yoke: struct Server
+yoke: trait Application
+yoke: trait Settings
+yoke: trait View
+yoke_babel: Babel.fn add(mut self, language: view String, key: view String, text: view String)
+yoke_babel: Babel.fn choose(view self, c: mut yoke.Context, language: view String) -> Bool
+yoke_babel: Babel.fn date(view self, c: view yoke.Context, seconds: Int) -> String
+yoke_babel: Babel.fn format(view self, c: view yoke.Context, key: view String, values: view List<(String, String)>) -> String
+yoke_babel: Babel.fn gettext(view self, c: view yoke.Context, key: view String) -> String
+yoke_babel: Babel.fn load(mut self, language: view String, source: view String) -> Result<Bool, String>
+yoke_babel: Babel.fn load_directory(mut self, directory: view String) -> Result<Int, String>
+yoke_babel: Babel.fn locale(view self, c: view yoke.Context) -> String
+yoke_babel: Babel.fn ngettext(view self, c: view yoke.Context, key: view String, count: Int) -> String
+yoke_babel: Babel.fn number(view self, c: view yoke.Context, value: Int) -> String
+yoke_babel: Babel.fn texts(view self, c: view yoke.Context, keys: view [Text]) -> json.Value
+yoke_babel: fn babel(fallback: view String) -> Babel
+yoke_babel: fn date_in(language: view String, seconds: Int) -> String
+yoke_babel: fn number_in(language: view String, value: Int) -> String
+yoke_babel: struct Babel
+yoke_caching: Caching.fn add(view self, key: view String, value: view String, ttl_s: Int) -> Bool
+yoke_caching: Caching.fn clear(view self)
+yoke_caching: Caching.fn delete(view self, key: view String) -> Bool
+yoke_caching: Caching.fn forget_page(view self, path: view String)
+yoke_caching: Caching.fn get(view self, key: view String) -> Option<String>
+yoke_caching: Caching.fn handle(view self) -> Caching
+yoke_caching: Caching.fn page(view self, c: mut yoke.Context, ttl_s: Int, make: view fn(mut yoke.Context) -> Result<yoke.Response, yoke.Abort>) -> Result<yoke.Response, yoke.Abort>
+yoke_caching: Caching.fn page_key(view self, path: view String, args: view List<(String, String)>) -> String
+yoke_caching: Caching.fn remember(view self, key: view String, ttl_s: Int, make: view fn() -> String) -> String
+yoke_caching: Caching.fn set(view self, key: view String, value: view String, ttl_s: Int)
+yoke_caching: fn memory(max_entries: Int, default_ttl_s: Int) -> Caching
+yoke_caching: struct Caching
+yoke_cors: fn init<S>(app: mut yoke.App<S>, options: Options)
+yoke_cors: fn options(origins: view [Text]) -> Options
+yoke_cors: struct Options
+yoke_limiter: Limiter.fn handle(view self) -> Limiter
+yoke_limiter: Limiter.fn hit(view self, key: view String, most: Int, seconds: Int) -> Int
+yoke_limiter: fn everyone(c: view yoke.Context) -> String
+yoke_limiter: fn forwarded(c: view yoke.Context) -> String
+yoke_limiter: fn limit<S>(app: mut yoke.App<S>, limiter: view Limiter, name: Text, most: Int, seconds: Int, by: shared fn(view yoke.Context) -> String)
+yoke_limiter: fn limit_blueprint<S>(app: mut yoke.App<S>, limiter: view Limiter, name: Text, most: Int, seconds: Int, by: shared fn(view yoke.Context) -> String)
+yoke_limiter: fn limiter() -> Limiter
+yoke_limiter: fn too_many(wait_seconds: Int) -> yoke.Response
+yoke_limiter: struct Limiter
+yoke_login: const REMEMBER_SECONDS: Int
+yoke_login: fn current_user_id(c: view yoke.Context) -> String
+yoke_login: fn guard<S>(app: mut yoke.App<S>, login_endpoint: Text)
+yoke_login: fn init<S>(app: mut yoke.App<S>, load: shared fn(view S, view String) -> Option<json.Value>)
+yoke_login: fn login_user(c: mut yoke.Context, id: view String, remember: Bool) -> Result<Bool, yoke.Abort>
+yoke_login: fn logout_user(c: mut yoke.Context)
+yoke_login: fn next_url(c: view yoke.Context, fallback: view String) -> String
+yoke_login: fn required(c: view yoke.Context) -> Result<String, yoke.Abort>
+yoke_mail: Mail.fn handle(view self) -> Mail
+yoke_mail: Mail.fn message(view self, to: view String, subject: view String, text: view String) -> mail.Message
+yoke_mail: Mail.fn outbox(view self) -> List<String>
+yoke_mail: Mail.fn send(view self, message: view mail.Message) -> Result<Bool, String>
+yoke_mail: Mail.fn send_template(view self, c: mut yoke.Context, to: view String, subject: view String, text: view String, name: view String, data: json.Value) -> Result<Bool, yoke.Abort>
+yoke_mail: fn console(sender: view String) -> Mail
+yoke_mail: fn files(directory: view String, sender: view String) -> Mail
+yoke_mail: fn from_env(sender: view String) -> Result<Mail, String>
+yoke_mail: fn memory(sender: view String) -> Mail
+yoke_mail: fn smtp(address: view String, port: Int, sender: view String) -> Mail
+yoke_mail: struct Mail
+yoke_sql: Db.fn add(view self, model: view String, values: view List<(String, String)>) -> Result<Int, yoke.Abort>
+yoke_sql: Db.fn change(view self, model: view String, id: Int, values: view List<(String, String)>) -> Result<Int, yoke.Abort>
+yoke_sql: Db.fn engine(view self) -> db.Database
+yoke_sql: Db.fn first_or_404(view self, model: view String, field: view String, value: view String) -> Result<db.Row, yoke.Abort>
+yoke_sql: Db.fn get_or_404(view self, model: view String, id: Int) -> Result<db.Row, yoke.Abort>
+yoke_sql: Db.fn migrate(view self, plan: view List<db.Migration>) -> Result<Int, String>
+yoke_sql: Db.fn page_json(view self, c: view yoke.Context, query: view db.Query, size: Int, hidden: view [Text]) -> Result<json.Value, yoke.Abort>
+yoke_sql: Db.fn query(view self, model: view String) -> db.Query
+yoke_sql: Db.fn remove(view self, model: view String, id: Int) -> Result<Bool, yoke.Abort>
+yoke_sql: Db.fn transaction(view self, work: view fn(view db.Database) -> Result<Bool, String>) -> Result<Bool, String>
+yoke_sql: fn form_values(c: view yoke.Context, fields: view [Text]) -> List<(String, String)>
+yoke_sql: fn from(database: view db.Database) -> Db
+yoke_sql: fn list_json(rows: view List<db.Row>, hidden: view [Text]) -> json.Value
+yoke_sql: fn manage(data: view Db, plan: view List<db.Migration>, models: view migrations.Models, args: view List<String>) -> Int
+yoke_sql: fn memory() -> Db
+yoke_sql: fn open(path: view String) -> Result<Db, String>
+yoke_sql: fn to_json(row: view db.Row, hidden: view [Text]) -> json.Value
+yoke_sql: struct Db
+yoke_wtf: Bound.fn error(view self, name: view String) -> String
+yoke_wtf: Bound.fn flag(view self, name: view String) -> Bool
+yoke_wtf: Bound.fn int(view self, name: view String) -> Int
+yoke_wtf: Bound.fn is_valid(view self) -> Bool
+yoke_wtf: Bound.fn reject(mut self, name: view String, message: view String)
+yoke_wtf: Bound.fn text(view self, name: view String) -> String
+yoke_wtf: Form.fn add(view self, made: Field) -> Form
+yoke_wtf: Form.fn checkbox(view self, name: view String) -> Form
+yoke_wtf: Form.fn email(view self, name: view String) -> Form
+yoke_wtf: Form.fn empty(view self) -> Bound
+yoke_wtf: Form.fn equal_to(view self, name: view String) -> Form
+yoke_wtf: Form.fn hidden(view self, name: view String) -> Form
+yoke_wtf: Form.fn integer(view self, name: view String) -> Form
+yoke_wtf: Form.fn label(view self, text: view String) -> Form
+yoke_wtf: Form.fn last(view self, change: view fn(mut Field)) -> Form
+yoke_wtf: Form.fn length(view self, low: Int, high: Int) -> Form
+yoke_wtf: Form.fn password(view self, name: view String) -> Form
+yoke_wtf: Form.fn range(view self, low: Int, high: Int) -> Form
+yoke_wtf: Form.fn render(view self, c: mut yoke.Context, bound: view Bound, action: view String, submit: view String) -> Result<String, yoke.Abort>
+yoke_wtf: Form.fn required(view self) -> Form
+yoke_wtf: Form.fn select(view self, name: view String, choices: view [Text]) -> Form
+yoke_wtf: Form.fn text(view self, name: view String) -> Form
+yoke_wtf: Form.fn textarea(view self, name: view String) -> Form
+yoke_wtf: Form.fn validate(view self, c: view yoke.Context) -> Bound
+yoke_wtf: Form.fn validate_on_submit(view self, c: view yoke.Context) -> Option<Bound>
+yoke_wtf: fn form() -> Form
+yoke_wtf: struct Bound
+yoke_wtf: struct Error
+yoke_wtf: struct Field
+yoke_wtf: struct Form

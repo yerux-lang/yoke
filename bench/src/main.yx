@@ -1,0 +1,50 @@
+// Requests through the whole framework in process (no sockets): parsing, routing, hooks, session, view.
+// Run `yerux build src/main.yx -o bench && ./bench`.
+import yoke
+import yoke.testing
+import std.json
+import std.time
+
+struct Site {}
+
+fn plain(_site: view Site, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("ok")) }
+
+fn show(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var body = json.record()
+  body.put_int("id", c.view_int("id"))
+  return Ok(yoke.jsonify(body.value()))
+}
+
+fn page(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var data = json.record()
+  data.put_str("name", "<world>")
+  return c.render("page.html", data.value())
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/", "plain", plain)
+    app.get("/books/<int:id>", "show", show)
+    app.get("/page", "page", page)
+  }
+}
+
+fn measure(client: mut testing.Client<Site>, name: view String, target: view String, rounds: Int) {
+  let started = time.monotonic_ns()
+  for i in 0..rounds {
+    let answer = client.get(target)
+    assert(answer.status == 200)
+  }
+  var elapsed = time.monotonic_ns() - started
+  if elapsed < 1 { elapsed = 1 }
+  print("{name}: {rounds} requests, {elapsed / rounds} ns each, {rounds * 1000000000 / elapsed} per second")
+}
+
+fn main() {
+  var cfg = yoke.configure("a secret used only by the benchmark!")
+  cfg.add_template("page.html", "<h1>Hello {{{{ name }}}}</h1>")
+  var client = testing.client(Site {}, move cfg)
+  measure(client, "plain text", "/", 50000)
+  measure(client, "path parameter, JSON", "/books/42", 50000)
+  measure(client, "template", "/page", 50000)
+}
