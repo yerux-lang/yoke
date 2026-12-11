@@ -1,0 +1,30 @@
+import start
+import yoke.testing
+
+fn token(page: view String) -> String {
+  let marker = String.from("name=\"csrf_token\" value=\"")
+  let rest = page.slice(page.find(marker) + marker.len(), page.len())
+  return rest.slice(0, rest.find("\""))
+}
+
+test "signing the book shows the message, escaped" {
+  var client = testing.client(start.book(), start.config("0123456789abcdef0123456789abcdef"))
+  let page = client.get("/")
+  assert(page.body.contains("Nobody has signed yet."))
+  var fields = List<(String, String)>.new()
+  fields.push((String.from("csrf_token"), token(page.body)))
+  fields.push((String.from("name"), String.from("ana")))
+  fields.push((String.from("text"), String.from("<hi>")))
+  let answer = client.post_form("/sign", fields)
+  assert_eq(answer.status, 302)
+  let shown = client.follow(answer)
+  assert(shown.body.contains("thank you") && shown.body.contains("&lt;hi&gt;"))
+}
+
+test "a post without the token is refused" {
+  var client = testing.client(start.book(), start.config("0123456789abcdef0123456789abcdef"))
+  var fields = List<(String, String)>.new()
+  fields.push((String.from("name"), String.from("ana")))
+  let answer = client.post_form("/sign", fields)
+  assert_eq(answer.status, 403)
+}

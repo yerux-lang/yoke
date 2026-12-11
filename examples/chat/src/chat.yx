@@ -1,0 +1,78 @@
+// A chat with rooms over WebSocket, as the Flask-Sock examples: sign in with a name, open a room, talk.
+import yoke
+import yoke.rooms
+import std.json
+
+pub struct Chat { rooms: rooms.Rooms }
+
+pub fn chat() -> Chat { return Chat { rooms: rooms.rooms() } }
+
+fn name_of(c: view yoke.Context) -> String { return c.session_get("name").unwrap_or(String.new()) }
+
+fn login(self: view Chat, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  if c.method.eq("POST") {
+    let name = String.from(c.form("name").trim())
+    if name.is_empty() || name.len() > 30 { return Err(yoke.abort_with(422, "give a name of at most 30 bytes")) }
+    c.session_set("name", name)
+    return Ok(yoke.redirect("/rooms/general"))
+  }
+  var data = json.record()
+  return c.render("login.html", data.value())
+}
+
+fn room(self: view Chat, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let name = name_of(c)
+  if name.is_empty() { return Ok(yoke.redirect("/")) }
+  var data = json.record()
+  data.put_str("room", c.view_arg("room"))
+  data.put_str("name", name)
+  return c.render("room.html", data.value())
+}
+
+fn note(name: view String, text: view String) -> String {
+  var message = json.record()
+  message.put_str("name", name)
+  message.put_str("text", text)
+  return message.to_json()
+}
+
+// one connection: what it says goes to the room, what the room says goes to it
+fn talk(self: view Chat, c: mut yoke.Context, ws: mut yoke.Socket) -> Result<Bool, yoke.Abort> {
+  let name = name_of(c)
+  if name.is_empty() { return Err(yoke.abort(401)) }
+  let where_to = c.view_arg("room")
+  let member = self.rooms.join(where_to)
+  let _ = self.rooms.send(where_to, note(name, "joined"))
+  while ws.open() {
+    match ws.receive(100) {
+      Text(text) => {
+        if !text.is_empty() && text.len() <= 500 { let _ = self.rooms.send(where_to, note(name, text)) }
+      }
+      Closed(_) => { break }
+      _ => {}
+    }
+    let waiting = self.rooms.take(member)
+    for i in 0..waiting.len() {
+      if !ws.send_text(waiting.at(i)) { break }
+    }
+  }
+  self.rooms.leave(member)
+  let _ = self.rooms.send(where_to, note(name, "left"))
+  return Ok(true)
+}
+
+impl yoke.Application for Chat {
+  fn setup(view self, app: mut yoke.App<Chat>) {
+    app.route("GET,POST", "/", "login", login)
+    app.get("/rooms/<room>", "room", room)
+    app.sock("/rooms/<room>/ws", "talk", talk)
+  }
+}
+
+pub fn config(secret: view String) -> yoke.Config {
+  var cfg = yoke.configure(secret)
+  cfg.csrf = true
+  cfg.template_folder = String.from("templates")
+  cfg.static_folder = String.from("static")
+  return move cfg
+}

@@ -1,0 +1,56 @@
+import yoke_sql
+import yurt.db
+import yurt.migrations
+import std.fs
+
+fn plan() -> List<db.Migration> {
+  var fields = List<db.Field>.new()
+  fields.push(db.text("title"))
+  var ops = List<db.Op>.new()
+  ops.push(db.Op.CreateModel(String.from("note"), move fields))
+  var plan = List<db.Migration>.new()
+  plan.push(db.migration("notes_0001", move ops))
+  return move plan
+}
+
+fn models(extra: Bool) -> migrations.Models {
+  var fields = List<db.Field>.new()
+  fields.push(db.text("title"))
+  if extra { fields.push(db.long_text("body").optional()) }
+  var models = migrations.models()
+  models.model("note", move fields)
+  return move models
+}
+
+fn args(line: view String) -> List<String> {
+  var out = List<String>.new()
+  let parts = line.split(" ")
+  for i in 0..parts.len() { out.push(String.from(parts.at(i))) }
+  return move out
+}
+
+test "db upgrade, current, check, migrate, dump and restore" {
+  let data = yoke_sql.from(db.test_database())
+  let same = models(false)
+  let changed = models(true)
+  assert_eq(yoke_sql.manage(data, plan(), same, args("current")), 0)
+  assert_eq(yoke_sql.manage(data, plan(), same, args("upgrade")), 0)
+  assert_eq(yoke_sql.manage(data, plan(), same, args("history")), 0)
+  assert_eq(yoke_sql.manage(data, plan(), same, args("check")), 0)
+  assert_eq(yoke_sql.manage(data, plan(), changed, args("check")), 1)
+  let draft = "/tmp/yoke-sql-draft.yx"
+  let dumped = "/tmp/yoke-sql-dump.json"
+  let _ = fs.remove_file(draft)
+  assert_eq(yoke_sql.manage(data, plan(), changed, args("migrate add_body {draft}")), 0)
+  let written = fs.read_to_string(draft).unwrap()
+  assert(written.contains("body"))
+  let engine = data.engine()
+  var pairs = List<(String, String)>.new()
+  pairs.push((String.from("title"), String.from("kept")))
+  let _ = engine.insert("note", pairs).unwrap()
+  assert_eq(yoke_sql.manage(data, plan(), same, args("dump {dumped}")), 0)
+  let _ = engine.delete("note", 1)
+  assert_eq(yoke_sql.manage(data, plan(), same, args("restore {dumped}")), 0)
+  assert_eq(engine.count("note"), 1)
+  assert_eq(yoke_sql.manage(data, plan(), same, args("downgrade")), 2)
+}

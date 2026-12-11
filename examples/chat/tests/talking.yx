@@ -1,0 +1,16 @@
+import chat
+import visit
+import yoke.testing
+
+test "two visitors hear each other, and a stranger is turned away" {
+  let seen = testing.live(chat.chat(), chat.config("0123456789abcdef0123456789abcdef"), visit.conversation)
+  assert_eq(seen.len(), 7)
+  let joined = seen.at(0).clone()
+  assert(joined.contains("\"name\":\"ana\"") && joined.contains("joined"))
+  let said = seen.at(3).clone()
+  assert(said.contains("\"name\":\"ana\"") && said.contains("hello"))
+  let left = seen.at(5).clone()
+  assert(left.contains("\"name\":\"luis\"") && left.contains("left"))
+  let refused = seen.at(6).clone()
+  assert(refused == "closed 1008")
+}

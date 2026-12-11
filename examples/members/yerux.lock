@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "0.7.1"
+version = "0.8.0"
 kind = "path"
 source = "../.."
 dependencies = []
@@ -42,7 +42,7 @@ dependencies = ["yoke"]
 
 [[package]]
 name = "yoke_sql"
-version = "0.1.0"
+version = "0.2.0"
 kind = "path"
 source = "../../extensions/yoke_sql"
 dependencies = [

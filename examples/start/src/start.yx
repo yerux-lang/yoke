@@ -1,0 +1,53 @@
+// The application of docs/getting-started.md: a guest book.
+import yoke
+import std.json
+
+pub struct Entry { name: String, text: String }
+
+derive Clone for Entry
+
+pub struct Book { entries: Shared<Locked<List<Entry>>> }
+
+pub fn book() -> Book { return Book { entries: Shared.new(Locked.new(List<Entry>.new())) } }
+
+fn index(self: view Book, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let entries = self.entries.get().with(|all| all.clone())
+  var list = List<json.Value>.new()
+  for i in 0..entries.len() {
+    var item = json.record()
+    item.put_str("name", entries.at(i).name)
+    item.put_str("text", entries.at(i).text)
+    list.push(item.value())
+  }
+  var data = json.record()
+  data.put("entries", json.Value.Arr(move list))
+  return c.render("index.html", data.value())
+}
+
+fn sign(self: view Book, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let entry = Entry { name: String.from(c.form("name").trim()), text: String.from(c.form("text").trim()) }
+  if entry.name.is_empty() || entry.text.is_empty() {
+    c.flash_as("error", "write your name and a message")
+    return c.redirect_to("index")
+  }
+  self.entries.get().with(|all| {
+    all.push(entry.clone())
+    return 0
+  })
+  c.flash("thank you")
+  return c.redirect_to("index")
+}
+
+impl yoke.Application for Book {
+  fn setup(view self, app: mut yoke.App<Book>) {
+    app.get("/", "index", index)
+    app.post("/sign", "sign", sign)
+  }
+}
+
+pub fn config(secret: view String) -> yoke.Config {
+  var cfg = yoke.configure(secret)
+  cfg.template_folder = String.from("templates")
+  cfg.csrf = true
+  return move cfg
+}

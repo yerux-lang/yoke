@@ -1,0 +1,23 @@
+// `yerux run src/main.yx -- serve [PORT]`; with no arguments, two visitors talk on a port of the loopback.
+import chat
+import visit
+import yoke
+import yoke.testing
+import std.env
+
+fn main() {
+  let args = env.args()
+  if args.len() >= 2 && args.at(1).eq("serve") {
+    let secret = match env.get("CHAT_SECRET_KEY") {
+      Some(value) => { move value }
+      None => { print("set CHAT_SECRET_KEY to a secret of at least 32 bytes"); env.exit(2); return }
+    }
+    var port = 5000
+    if args.len() == 3 && (!args.at(2).parse_int(port) || port < 1 || port > 65535) { env.exit(2) }
+    let status = yoke.run(chat.chat(), chat.config(secret), port)
+    if status != 0 { env.exit(status) }
+    return
+  }
+  let seen = testing.live(chat.chat(), chat.config("tour only; not a deployed session secret"), visit.conversation)
+  for i in 0..seen.len() { print(seen.at(i)) }
+}

@@ -1,0 +1,79 @@
+import cookbook
+import yoke
+import yoke.testing
+import std.json
+import std.net
+import std.websocket
+
+const KEY: Text = "0123456789abcdef0123456789abcdef"
+
+fn one(name: view String, value: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push((name.clone(), value.clone()))
+  return move out
+}
+
+test "the JSON API validates and answers its own errors" {
+  var client = testing.client(cookbook.kitchen("uploads"), yoke.configure(String.from(KEY)))
+  var body = json.record()
+  let empty = client.post_json("/api/recipes", body.value())
+  assert_eq(empty.status, 422)
+  body.put_str("title", "bread")
+  let made = client.post_json("/api/recipes", body.value())
+  assert_eq(made.status, 201)
+  let missing = client.get("/nowhere")
+  assert(missing.body.contains("Nothing here"))
+  assert_eq(testing.header(missing, "X-Content-Type-Options").len(), 7)
+}
+
+test "signing in, and a blueprint only an admin enters" {
+  var client = testing.client(cookbook.kitchen("uploads"), yoke.configure(String.from(KEY)))
+  assert_eq(client.get("/account").status, 302)
+  let _ = client.post_form("/login", one("user", "ana"))
+  let mine = client.get("/account")
+  assert(mine.body.contains("ana"))
+  assert_eq(client.get("/admin/health").status, 403)
+  let _ = client.post_form("/login", one("user", "admin"))
+  assert_eq(client.get("/admin/health").status, 200)
+}
+
+test "an upload comes back as a download" {
+  var client = testing.client(cookbook.kitchen("uploads"), yoke.configure(String.from(KEY)))
+  let body = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nflour\r\n--b--\r\n"
+  let stored = client.request("POST", "/files", "multipart/form-data; boundary=b", body)
+  assert_eq(stored.status, 200)
+  let name = json.get_str(json.parse(stored.body).unwrap(), "stored").unwrap()
+  let back = client.get("/files/{name}")
+  assert(back.body.contains("flour"))
+}
+
+test "server-sent events" {
+  var client = testing.client(cookbook.kitchen("uploads"), yoke.configure(String.from(KEY)))
+  let events = client.get("/countdown")
+  assert(events.body.contains("event: tick") && events.body.contains("data: 1"))
+}
+
+fn talk(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  let none = List<String>.new()
+  match websocket.connect(net.address("127.0.0.1", port).unwrap(), "/echo", none, 3000) {
+    Ok(found) => {
+      var ws = move found
+      let _ = ws.send_text("salt")
+      match ws.receive(3000) {
+        Text(message) => { seen.push(move message) }
+        _ => {}
+      }
+      ws.close(1000, "done")
+    }
+    Err(problem) => { seen.push(move problem) }
+  }
+  return move seen
+}
+
+test "a WebSocket echo over a real socket" {
+  let seen = testing.live(cookbook.kitchen("uploads"), yoke.configure(String.from(KEY)), talk)
+  assert_eq(seen.len(), 1)
+  let said = seen.at(0).clone()
+  assert(said == "salt")
+}

@@ -3,6 +3,8 @@
 // The models, queries and transactions are those of `yurt.db`: import it alongside.
 import yoke
 import yurt.db
+import yurt.migrations
+import std.fs
 import std.json
 import std.validation
 
@@ -125,4 +127,73 @@ impl Db {
       Err(why) => { return Err(yoke.abort_with(400, why)) }
     }
   }
+}
+
+// ───────────────────────── migrations, as Flask-Migrate ─────────────────────────
+
+const USAGE: Text = "db upgrade | current | history | check | migrate LABEL [FILE] | dump FILE | restore FILE"
+
+/// The `db` command of an application, as `flask db`: give it to `cli.command`. `models` are the models as the
+/// code declares them (`migrations.models()`), which `migrate` and `check` compare with the plan. Returns the
+/// exit code: 0 done, 1 failed or (for `check`) changes without a migration, 2 wrong usage.
+pub fn manage(data: view Db, plan: view List<db.Migration>, models: view migrations.Models, args: view List<String>) -> Int {
+  if args.is_empty() { print(USAGE); return 2 }
+  let name = args.at(0).clone()
+  if name.eq("upgrade") && args.len() == 1 {
+    match data.database.migrate(plan) {
+      Ok(count) => { print("applied {count} migrations"); return 0 }
+      Err(problem) => { print(problem); return 1 }
+    }
+  }
+  if name.eq("current") && args.len() == 1 {
+    let applied = data.database.applied()
+    if applied.is_empty() { print("(no migrations applied)") } else { print(applied.at(applied.len() - 1)) }
+    return 0
+  }
+  if name.eq("history") && args.len() == 1 {
+    let applied = data.database.applied()
+    for i in 0..plan.len() {
+      let mark = if applied.contains(plan.at(i).name) { "applied" } else { "pending" }
+      print("{mark}  {plan.at(i).name}")
+    }
+    return 0
+  }
+  if (name.eq("check") && args.len() == 1) || (name.eq("migrate") && (args.len() == 2 || args.len() == 3)) {
+    let label = if name.eq("check") { String.from("check") } else { args.at(1).clone() }
+    let found = match migrations.make(plan, models, label) {
+      Ok(value) => { move value }
+      Err(problem) => { print(problem); return 1 }
+    }
+    match found {
+      None => { print("no changes detected"); return 0 }
+      Some(draft) => {
+        for i in 0..draft.changes.len() { print("- {draft.changes.at(i)}") }
+        if name.eq("check") { return 1 }
+        if args.len() == 2 { print(draft.source); return 0 }
+        if fs.exists(args.at(2)) { print("{args.at(2)} already exists"); return 1 }
+        match fs.write(args.at(2), draft.source) {
+          Ok(_) => { print("wrote {args.at(2)}: add it to the plan, then run db upgrade"); return 0 }
+          Err(problem) => { print(problem.message); return 1 }
+        }
+      }
+    }
+  }
+  if name.eq("dump") && args.len() == 2 {
+    match fs.write(args.at(1), data.database.dump()) {
+      Ok(_) => { print("wrote {args.at(1)}"); return 0 }
+      Err(problem) => { print(problem.message); return 1 }
+    }
+  }
+  if name.eq("restore") && args.len() == 2 {
+    let source = match fs.read_to_string(args.at(1)) {
+      Ok(value) => { move value }
+      Err(problem) => { print(problem.message); return 1 }
+    }
+    match data.database.load_dump(source) {
+      Ok(count) => { print("restored {count} rows"); return 0 }
+      Err(problem) => { print(problem); return 1 }
+    }
+  }
+  print(USAGE)
+  return 2
 }

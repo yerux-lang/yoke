@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+Needs Yerux 2.1.0 or newer.
+
+- `app.sock(rule, endpoint, view)`: WebSocket routes, as Flask-Sock; `yoke.rooms`; `Config.max_sockets`.
+- `yoke.serve_on(app, cfg, listener, stop)` and `testing.live(app, cfg, visit)` to test over a real socket.
+- yoke_sql 0.2.0: `manage`, the `db` commands of Flask-Migrate (upgrade, current, history, check, migrate, dump,
+  restore).
+- Guides: getting started and cookbook. Examples `start`, `chat` and `cookbook`.
+
 ## 0.7.1
 
 - Mark responses carrying session state or cookies as non-cacheable even with CSRF disabled.

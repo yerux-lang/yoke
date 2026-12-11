@@ -1,0 +1,75 @@
+// A visitor without a browser: signs in through the form and talks over WebSocket.
+import std.net
+import std.websocket
+
+fn exchange(port: Int, raw: view String) -> String {
+  var stream = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let _ = net.set_read_timeout(stream, 3000)
+  let _ = net.write(stream, raw)
+  var got = String.new()
+  while got.len() < 100000 {
+    match net.read(stream, 4096) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        got.push_str(chunk)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move got
+}
+
+fn between(text: view String, start: view String, end: view String) -> String {
+  let at = text.find(start)
+  if at < 0 { return String.new() }
+  let rest = text.slice(at + start.len(), text.len())
+  let stop = rest.find(end)
+  if stop < 0 { return String.new() }
+  return rest.slice(0, stop)
+}
+
+/// The session cookie of `name`, signed in.
+pub fn sign_in(port: Int, name: view String) -> String {
+  let form = exchange(port, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  let before = between(form, "Set-Cookie: ", ";")
+  let token = between(form, "name=csrf_token value='", "'")
+  let body = "csrf_token={token}&name={name}"
+  let answer = exchange(port, "POST / HTTP/1.1\r\nHost: localhost\r\nCookie: {before}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n{body}")
+  return between(answer, "Set-Cookie: ", ";")
+}
+
+fn join(port: Int, cookie: view String) -> Result<websocket.Socket, String> {
+  var headers = List<String>.new()
+  headers.push("Cookie: {cookie}")
+  return websocket.connect(net.address("127.0.0.1", port).unwrap(), "/rooms/general/ws", headers, 3000)
+}
+
+fn next(ws: mut websocket.Socket) -> String {
+  match ws.receive(3000) {
+    Text(message) => { return move message }
+    Closed(code) => { return "closed {code}" }
+    _ => { return String.from("nothing") }
+  }
+}
+
+/// Ana and Luis meet in a room: what each of them saw.
+pub fn conversation(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  let ana = sign_in(port, "ana")
+  let luis = sign_in(port, "luis")
+  var first = join(port, ana).unwrap()
+  seen.push(next(first))
+  var second = join(port, luis).unwrap()
+  seen.push(next(first))
+  seen.push(next(second))
+  let _ = first.send_text("hello")
+  seen.push(next(second))
+  second.close(1000, "bye")
+  // her own message, then his leaving
+  seen.push(next(first))
+  seen.push(next(first))
+  first.close(1000, "bye")
+  var stranger = join(port, "").unwrap()
+  seen.push(next(stranger))
+  return move seen
+}

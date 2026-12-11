@@ -1,0 +1,82 @@
+// Rooms for WebSocket views: what one connection says reaches the others. Keep a `Rooms` in the application's
+// state; it lives in the memory of one process.
+
+struct Member { id: Int, room: String, waiting: List<String> }
+
+struct State { members: List<Member>, next: Int }
+
+pub struct Rooms { state: Shared<Locked<State>>, backlog: Int }
+
+/// No rooms yet. A member that reads too slowly keeps its newest 100 messages.
+pub fn rooms() -> Rooms {
+  return Rooms { state: Shared.new(Locked.new(State { members: List<Member>.new(), next: 1 })), backlog: 100 }
+}
+
+impl Rooms {
+  fn handle(view self) -> Rooms { return Rooms { state: self.state.clone(), backlog: self.backlog } }
+
+  /// Enter `room`; the id of the new member.
+  fn join(view self, room: view String) -> Int {
+    let name = room.clone()
+    return self.state.get().with(|state| {
+      let id = state.next
+      state.next = id + 1
+      state.members.push(Member { id: id, room: name.clone(), waiting: List<String>.new() })
+      return id
+    })
+  }
+
+  fn leave(view self, id: Int) {
+    self.state.get().with(|state| {
+      for i in 0..state.members.len() {
+        if state.members.at(i).id == id {
+          let _ = state.members.remove(i)
+          break
+        }
+      }
+      return 0
+    })
+  }
+
+  /// Queue `message` for everyone in `room`; how many there are.
+  fn send(view self, room: view String, message: view String) -> Int {
+    let name = room.clone()
+    return self.state.get().with(|state| {
+      var reached = 0
+      for i in 0..state.members.len() {
+        if !state.members.at(i).room.eq(name) { continue }
+        state.members[i].waiting.push(message.clone())
+        while state.members.at(i).waiting.len() > self.backlog { let _ = state.members[i].waiting.remove(0) }
+        reached = reached + 1
+      }
+      return reached
+    })
+  }
+
+  /// The messages waiting for a member, taken off its queue. Send them from the member's own view.
+  fn take(view self, id: Int) -> List<String> {
+    return self.state.get().with(|state| {
+      var out = List<String>.new()
+      for i in 0..state.members.len() {
+        if state.members.at(i).id == id {
+          out = state.members.at(i).waiting.clone()
+          state.members[i].waiting = List<String>.new()
+          break
+        }
+      }
+      return move out
+    })
+  }
+
+  /// How many are in `room`.
+  fn size(view self, room: view String) -> Int {
+    let name = room.clone()
+    return self.state.get().with(|state| {
+      var found = 0
+      for i in 0..state.members.len() {
+        if state.members.at(i).room.eq(name) { found = found + 1 }
+      }
+      return found
+    })
+  }
+}

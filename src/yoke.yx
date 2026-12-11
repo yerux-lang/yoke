@@ -24,12 +24,16 @@ import std.log
 import std.net
 import std.path
 import std.time
+import std.websocket
 import template
 
 pub type Response = server.Response
 
 /// The connection a streaming view writes to: `start`, then `send` or `event` while `open`.
 pub type Stream = server.Stream
+
+/// The connection of a `sock` view: `receive`, `send_text`, `close`, while `open`.
+pub type Socket = websocket.Socket
 
 // ───────────────────────── signals and logs ─────────────────────────
 
@@ -190,6 +194,8 @@ pub struct Config {
   log_level: String,
   /// one line per request, at level info
   access_log: Bool,
+  /// WebSocket connections open at once; `run` starts a thread for each besides the ones for requests
+  max_sockets: Int,
 }
 
 pub fn configure(secret_key: view String) -> Config {
@@ -205,6 +211,7 @@ pub fn configure(secret_key: view String) -> Config {
     max_body: 1048576,
     log_level: String.from("info"),
     access_log: false,
+    max_sockets: 32,
   }
 }
 
@@ -328,6 +335,10 @@ pub struct App<S> {
   stream_ids: List<Int>,
   stream_patterns: List<String>,
   stream_views: List<fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>>,
+  /// the same for the WebSocket views
+  sock_ids: List<Int>,
+  sock_patterns: List<String>,
+  sock_views: List<fn(view S, mut Context, mut websocket.Socket) -> Result<Bool, Abort>>,
   error_codes: List<Int>,
   error_views: List<fn(view S, mut Context, view Abort) -> Result<Response,
   Abort>>,
@@ -392,6 +403,9 @@ fn new_app<S>() -> App<S> {
     stream_ids: List<Int>.new(),
     stream_patterns: List<String>.new(),
     stream_views: List<fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>>.new(),
+    sock_ids: List<Int>.new(),
+    sock_patterns: List<String>.new(),
+    sock_views: List<fn(view S, mut Context, mut websocket.Socket) -> Result<Bool, Abort>>.new(),
     error_codes: List<Int>.new(),
     error_views: List<fn(view S, mut Context, view Abort) -> Result<Response, Abort>>.new(),
     prefix: String.new(),
@@ -523,6 +537,21 @@ impl < S > App<S> {
     self.stream_ids.push(id)
     self.stream_patterns.push(router_pattern(full, ignored))
     self.stream_views.push(move view_fn)
+  }
+
+  /// A WebSocket route, as Flask-Sock's `@sock.route`: `view_fn` talks over `ws` until it returns, which closes
+  /// the connection. The request hooks run first, once the connection is open: if one answers or aborts, the
+  /// connection closes with code 1008. The session can be read and not changed, other sites are refused, and
+  /// each connection occupies one worker (see `Config.max_sockets`).
+  fn sock(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut websocket.Socket) -> Result<Bool, Abort>) {
+    let id = self.views.len()
+    self.route("GET", rule, endpoint, |state, c| { return Err(abort_with(426, "this is a WebSocket endpoint")) })
+    var full = self.prefix.clone()
+    full.push_str(String.from(rule))
+    var ignored = List<(String, String)>.new()
+    self.sock_ids.push(id)
+    self.sock_patterns.push(router_pattern(full, ignored))
+    self.sock_views.push(move view_fn)
   }
 
   /// Runs first, with the `<name>`s of the rule at hand: to read one into `g` or take it out of `view_args`.
@@ -1171,6 +1200,10 @@ pub struct Server<S> {
   templates: Shared<template.Templates>,
   /// the routes that `stream` answers
   streaming: server.Router,
+  /// the routes that upgrade to a WebSocket, and how many are open
+  sockets: server.Router,
+  open_sockets: Atomic<Int>,
+  has_sockets: Bool,
 }
 
 pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String> {
@@ -1183,7 +1216,9 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
   app.setup(built)
   var streaming = server.router()
   for i in 0..built.stream_patterns.len() { streaming.add_owned("GET", built.stream_patterns.at(i), i) }
-  return Ok(Server { app: move app, cfg: move cfg, templates: Shared.new(move templates), streaming: move streaming })
+  var sockets = server.router()
+  for i in 0..built.sock_patterns.len() { sockets.add_owned("GET", built.sock_patterns.at(i), i) }
+  return Ok(Server { app: move app, cfg: move cfg, templates: Shared.new(move templates), streaming: move streaming, sockets: move sockets, open_sockets: Atomic<Int>.new(0), has_sockets: !built.sock_patterns.is_empty() })
 }
 
 impl < S: Application > Server<S> {
@@ -1444,6 +1479,57 @@ impl < S: Application > server.Handler for Server<S> {
     return move answer
   }
 
+  fn upgrades(view self, req: view server.Request) -> Bool {
+    // a browser sends the cookies along when another site opens a socket
+    if !server.same_origin(req) || self.open_sockets.load() >= self.cfg.max_sockets { return false }
+    match self.sockets.route(req) {
+      Found(found) => { return true }
+      _ => { return false }
+    }
+  }
+
+  fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
+    let app = self.build()
+    var c = match self.begin(app, req) {
+      Ok(found) => { move found }
+      Err(problem) => { socket.close(1008, "bad request"); return }
+    }
+    let started = time.monotonic_ns()
+    let _ = self.open_sockets.add(1)
+    var code = 101
+    match app.router.route(req) {
+      Found(found) => {
+        var which = -1
+        for i in 0..app.sock_ids.len() {
+          if app.sock_ids.at(i) == found.id { which = i }
+        }
+        if !self.matched(app, c, found.id, found.params) || which < 0 {
+          code = 404
+        } else {
+          match self.gate(app, c) {
+            Ok(refusal) => {
+              match refusal {
+                Some(made) => { code = made.status }
+                None => {
+                  match app.sock_views.at(which)(self.app, c, socket) {
+                    Ok(_) => {}
+                    Err(problem) => { code = problem.status }
+                  }
+                }
+              }
+            }
+            Err(problem) => { code = problem.status }
+          }
+        }
+      }
+      _ => { code = 404 }
+    }
+    if code != 101 { socket.close(1008, "{code}") }
+    let _ = self.open_sockets.add(0 - 1)
+    let answer = server.empty(code)
+    self.finish(app, c, answer, started)
+  }
+
   fn streams(view self, req: view server.Request) -> Bool {
     if !req.method.eq("GET") { return false }
     match self.streaming.route(req) {
@@ -1525,14 +1611,18 @@ pub fn route_list<S: Application>(app: view S) -> List<String> {
   return move out
 }
 
-/// Serves on 127.0.0.1 until the process is stopped; the exit code.
-pub fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int {
+/// Serve on a listener of your own until `stop`: what `run` does, with the thread counts it uses.
+pub fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListener, stop: server.Stop) -> Result<Bool, String> {
   var limits = server.config()
   limits.max_body = cfg.max_body
-  let made = match server_for(move app, move cfg) {
-    Ok(value) => { move value }
-    Err(problem) => { print(problem); return 2 }
-  }
+  let made = server_for(move app, move cfg)?
+  if made.has_sockets { limits.workers = limits.workers + made.cfg.max_sockets }
+  let _ = server.serve(listener, Shared.new(move made), limits, stop)
+  return Ok(true)
+}
+
+/// Serves on 127.0.0.1 until the process is stopped; the exit code.
+pub fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int {
   let address = match net.address("127.0.0.1", port) {
     Ok(value) => { move value }
     Err(_) => { print("bad port"); return 2 }
@@ -1542,6 +1632,8 @@ pub fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int {
     Err(problem) => { print(problem.message); return 1 }
   }
   print(" * Running on http://127.0.0.1:{port}")
-  let _ = server.serve(listener, Shared.new(move made), limits, server.stop_handle())
-  return 0
+  match serve_on(move app, move cfg, listener, server.stop_handle()) {
+    Ok(_) => { return 0 }
+    Err(problem) => { print(problem); return 2 }
+  }
 }

@@ -2,6 +2,7 @@
 import yoke
 import std.http.server
 import std.json
+import std.net
 import template
 
 pub struct Client<S> {
@@ -48,6 +49,32 @@ pub fn client<S: yoke.Application>(app: S, cfg: yoke.Config) -> Client<S> {
     Ok(made) => { return Client { inner: server.test_client_with(move made, limits), cookies: Map<String, String>.new(), sessions: move sessions } }
     Err(problem) => { panic(problem) }
   }
+}
+
+/// Run `app` on a free port of the loopback while `visit` talks to it from another thread, then stop: what
+/// WebSocket views need to be tested. `visit` gets the port and returns what it saw.
+pub fn live<S: yoke.Application>(app: S, cfg: yoke.Config, visit: shared fn(Int) -> List<String>) -> List<String> {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  var seen = List<String>.new()
+  scope {
+    let mine = stop.share()
+    let visiting = spawn move || {
+      let found = visit(port)
+      mine.request()
+      return move found
+    }
+    match yoke.serve_on(move app, move cfg, listener, move stop) {
+      Ok(_) => {}
+      Err(problem) => { panic(problem) }
+    }
+    match visiting.join() {
+      Ok(found) => { seen = move found }
+      Err(problem) => { panic("the visitor failed") }
+    }
+  }
+  return move seen
 }
 
 /// A header of an answer, "" when it is not there.

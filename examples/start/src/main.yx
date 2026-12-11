@@ -1,0 +1,23 @@
+// `yerux run src/main.yx -- serve [PORT]`; with no arguments, the front page once.
+import start
+import yoke
+import yoke.testing
+import std.env
+
+fn main() {
+  let args = env.args()
+  if args.len() >= 2 && args.at(1).eq("serve") {
+    let secret = match env.get("SECRET_KEY") {
+      Some(value) => { move value }
+      None => { print("set SECRET_KEY to a secret of at least 32 bytes"); env.exit(2); return }
+    }
+    var port = 5000
+    if args.len() == 3 && (!args.at(2).parse_int(port) || port < 1 || port > 65535) { env.exit(2) }
+    let status = yoke.run(start.book(), start.config(secret), port)
+    if status != 0 { env.exit(status) }
+    return
+  }
+  var client = testing.client(start.book(), start.config("tour only; not a deployed session secret"))
+  let page = client.get("/")
+  print(page.body)
+}

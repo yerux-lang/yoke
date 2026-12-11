@@ -26,3 +26,5 @@ application owns its business authorization and any access to shared storage.
   `save_upload` is intended for a private directory and requires a size limit.
 - Request parsing, headers on the wire, and socket deadlines use `std.http.server`. Set a body
   limit appropriate to the site and enforce concurrency and connection limits at the edge. Disable proxy caching for personalized streams.
+- WebSocket routes refuse other origins. Request hooks run after the handshake and close the connection with
+  1008 when they refuse; the session is read when it opens and not again.

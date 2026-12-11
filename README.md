@@ -1,6 +1,6 @@
 # Yoke
 
-A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.0.0 or newer. Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.1.0 or newer. New here? Read [Getting started](docs/getting-started.md) and the [Cookbook](docs/cookbook.md). Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
 
 ```toml
 [dependencies]
@@ -53,6 +53,8 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 | `flash(msg, category)` | `c.flash_as(category, msg)`; templates loop over `flashes` |
 | `send_from_directory(.., as_attachment=True)` | `c.send_from_directory(dir, name, download_name)` |
 | `flask routes` | `yoke.route_list(app)` |
+| Flask-Sock `@sock.route` | `app.sock("/ws/<room>", "name", view)`; `yoke.rooms` to reach other connections |
+| Flask-Migrate `flask db ..` | `yoke_sql.manage` in a `cli` command |
 | `teardown_request` | `app.teardown_request(fn)` |
 | `csrf.exempt` | `app.csrf_exempt("api")` |
 | `flask run`, `flask routes`, `@app.cli.command` | `cli.dispatch(app, cfg, commands, args)` from `yoke.cli` |
@@ -93,8 +95,7 @@ Run `bash check.sh` from the package root for all of them.
   the token automatically. Signed session cookies are readable by the client. Enable `secure_cookies` behind HTTPS.
 - `setup` builds a route table per request. Keep persistent request-to-request state in the application struct,
   for example in `Locked<T>`.
-- The server in Yerux 2.0.0 uses CPU while idle; this is fixed in the language after 2.0.0. Run test servers
-  under `timeout`.
+- Each open stream or WebSocket occupies one thread of the server.
 - The server listens on loopback. The library omits a reloader and debugger. The blog ships its own CLI and keeps
   accounts and posts in memory.
 
@@ -145,6 +146,27 @@ let who = client.session_value("user")
 `yoke.jwt.encode(claims, key, seconds)` and `decode(token, key)` make and check HS256 tokens; see
 [examples/api](examples/api/README.md).
 
+## WebSocket
+
+```yerux
+fn talk(self: view Chat, c: mut yoke.Context, ws: mut yoke.Socket) -> Result<Bool, yoke.Abort> {
+  while ws.open() {
+    match ws.receive(100) {
+      Text(message) => { let _ = self.rooms.send("general", message) }
+      Closed(_) => { break }
+      _ => {}
+    }
+    // send what the room has for this member: see examples/chat
+  }
+  return Ok(true)
+}
+
+app.sock("/ws", "talk", talk)
+```
+
+The view runs for as long as the connection; returning closes it. See the [cookbook](docs/cookbook.md#websocket)
+and [examples/chat](examples/chat).
+
 ## Extensions
 
 Each is a package in [extensions/](extensions); an application calls its `init` or helpers from `setup`.
@@ -171,15 +193,15 @@ of this one. [examples/members](examples/members) uses all five.
 | Area | Covered | Pending |
 |---|---|---|
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters, nested blueprints, `url_value_preprocessor`, `OPTIONS` | strict slashes, host and subdomain rules, custom converters, `url_defaults`, `_external` and `_anchor` URLs |
-| Views | functions, view classes, error handlers (also per blueprint), before/after/teardown hooks, `after_this_request`, streaming and server-sent events | async views, headers on streamed answers |
+| Views | functions, view classes, error handlers (also per blueprint), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
 | Request and response | args, form, files, JSON, headers, cookies, downloads | remote address, host, trusted hosts, proxy headers |
 | Templates | inheritance, include, macros, filters, context processors | arithmetic, `call` blocks, custom filters and globals, `render_template_string` |
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
 | Configuration | TOML, per-environment files, environment variables | custom keys of the application, instance folder |
 | Command line | `run`, `routes`, custom commands | `shell`, `.env` files, reloader, debugger |
-| Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database | a registry of extensions, installing one from this repository by git |
+| Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database with `db` commands | a registry of extensions, installing one from this repository by git |
 | Testing | client with cookies and headers, session transactions | CLI runner |
-| Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions) | JavaScript fetch, background tasks |
-| Docs | this README, example READMEs | tutorial, deployment and pattern guides |
+| Examples | hello, checks, todo, blog (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions), start, chat (WebSocket), cookbook | JavaScript fetch, background tasks |
+| Docs | this README, getting started, cookbook, example READMEs | deployment guide |
 
 See the [security policy](SECURITY.md) for deployment assumptions and private reporting.

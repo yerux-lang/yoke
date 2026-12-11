@@ -1,0 +1,125 @@
+// The recipes of docs/cookbook.md in one application.
+import yoke
+import yoke.rooms
+import std.json
+
+pub struct Kitchen { uploads: String, rooms: rooms.Rooms }
+
+pub fn kitchen(uploads: view String) -> Kitchen { return Kitchen { uploads: uploads.clone(), rooms: rooms.rooms() } }
+
+fn answer(name: view String, value: view String) -> yoke.Response {
+  var out = json.record()
+  out.put_str(name, value)
+  return yoke.jsonify(out.value())
+}
+
+// ── a JSON API ──
+
+fn create(self: view Kitchen, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let body = c.json_body()?
+  let title = json.get_str(body, "title").unwrap_or(String.new())
+  if title.is_empty() { return Err(yoke.abort_with(422, "title is required")) }
+  var out = json.record()
+  out.put_str("title", title)
+  return Ok(yoke.jsonify_status(201, out.value()))
+}
+
+fn not_found(self: view Kitchen, c: mut yoke.Context, problem: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  if c.wants_json() { return Ok(yoke.status(404, answer("error", "not found"))) }
+  return Ok(yoke.status(404, yoke.html("<h1>Nothing here</h1>")))
+}
+
+// ── signing in ──
+
+fn signed_in(c: view yoke.Context) -> Result<String, yoke.Abort> {
+  match c.session_get("user") {
+    Some(name) => { return Ok(name.clone()) }
+    None => { return Err(yoke.redirect_instead("/login")) }
+  }
+}
+
+fn login(self: view Kitchen, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  if c.method.eq("GET") { return Ok(yoke.html("<form method=post><input name=user><button>Enter</button></form>")) }
+  // check the password here: see extensions/yoke_login
+  c.session_clear()
+  c.session_set("user", c.form("user"))
+  return c.redirect_to("account")
+}
+
+fn account(self: view Kitchen, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let name = signed_in(c)?
+  return Ok(answer("user", name))
+}
+
+// ── blueprints ──
+
+fn health(self: view Kitchen, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("ok")) }
+
+fn admin_only(self: view Kitchen, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  let name = signed_in(c)?
+  if !name.eq("admin") { return Err(yoke.abort(403)) }
+  return Ok(None)
+}
+
+fn admin_routes(app: mut yoke.App<Kitchen>) {
+  app.before_blueprint_request(admin_only)
+  app.get("/health", "health", health)
+}
+
+// ── uploads and downloads ──
+
+fn upload(self: view Kitchen, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  if c.files.is_empty() { return Err(yoke.abort_with(422, "no file")) }
+  let name = yoke.save_upload(c.files.at(0), self.uploads, 65536)?
+  return Ok(answer("stored", name))
+}
+
+fn download(self: view Kitchen, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.send_from_directory(self.uploads, c.view_arg("name"), "file.txt")
+}
+
+// ── server-sent events ──
+
+fn countdown(self: view Kitchen, c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
+  let _ = out.start(200, "text/event-stream")
+  var left = 3
+  while left > 0 && out.open() {
+    let _ = out.event("tick", "{left}")
+    left = left - 1
+  }
+  return Ok(true)
+}
+
+// ── WebSocket ──
+
+fn echo(self: view Kitchen, c: mut yoke.Context, ws: mut yoke.Socket) -> Result<Bool, yoke.Abort> {
+  while ws.open() {
+    match ws.receive(1000) {
+      Text(message) => { let _ = ws.send_text(message) }
+      Closed(_) => { break }
+      _ => {}
+    }
+  }
+  return Ok(true)
+}
+
+// ── headers on every answer ──
+
+fn harden(self: view Kitchen, c: mut yoke.Context, response: mut yoke.Response) {
+  yoke.header(response, "X-Content-Type-Options", "nosniff")
+}
+
+impl yoke.Application for Kitchen {
+  fn setup(view self, app: mut yoke.App<Kitchen>) {
+    app.post("/api/recipes", "create", create)
+    app.errorhandler(404, not_found)
+    app.route("GET,POST", "/login", "login", login)
+    app.get("/account", "account", account)
+    app.register_blueprint("/admin", "admin", admin_routes)
+    app.post("/files", "upload", upload)
+    app.get("/files/<name>", "download", download)
+    app.stream("/countdown", "countdown", countdown)
+    app.sock("/echo", "echo", echo)
+    app.after_request(harden)
+  }
+}

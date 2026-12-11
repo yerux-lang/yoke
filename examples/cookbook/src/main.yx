@@ -1,0 +1,27 @@
+// `yerux run src/main.yx -- serve [PORT]`; with no arguments, one recipe in the process.
+import cookbook
+import yoke
+import yoke.testing
+import std.env
+import std.json
+
+fn main() {
+  let args = env.args()
+  if args.len() >= 2 && args.at(1).eq("serve") {
+    var cfg = yoke.configure("")
+    match cfg.from_env() {
+      Ok(_) => {}
+      Err(problem) => { print(problem); env.exit(2) }
+    }
+    var port = 5000
+    if args.len() == 3 && (!args.at(2).parse_int(port) || port < 1 || port > 65535) { env.exit(2) }
+    let status = yoke.run(cookbook.kitchen("uploads"), move cfg, port)
+    if status != 0 { env.exit(status) }
+    return
+  }
+  var client = testing.client(cookbook.kitchen("uploads"), yoke.configure("tour only; not a deployed session secret"))
+  var body = json.record()
+  body.put_str("title", "bread")
+  let answer = client.post_json("/api/recipes", body.value())
+  print("{answer.status} {answer.body}")
+}
