@@ -1,0 +1,67 @@
+import todo
+import yoke
+import yoke.testing
+import std.fs
+import std.http.server
+
+fn client(file: view String) -> testing.Client<todo.Todo> {
+  return testing.client(todo.open(file).unwrap(), todo.configuration("test only; not a deployed secret key"))
+}
+
+// the token of the page's first form
+fn token(c: mut testing.Client<todo.Todo>) -> String {
+  let page = c.get("/")
+  let marker = String.from("name=\"csrf_token\" value=\"")
+  let start = page.body.find(marker)
+  assert(start >= 0)
+  return page.body.slice(start + marker.len(), start + marker.len() + 64)
+}
+
+fn post(c: mut testing.Client<todo.Todo>, path: view String, title: view String) -> server.Response {
+  var fields = List < (String, String) >.new()
+  fields.push((String.from("csrf_token"), token(c)))
+  if !title.is_empty() { fields.push((String.from("title"), title.clone())) }
+  return c.post_form(path, fields)
+}
+
+test "add, finish, filter and delete" {
+  var c = client("")
+  assert(post(c, "/tasks", "<milk>").status == 302)
+  assert(post(c, "/tasks", "bread").status == 302)
+  assert(post(c, "/tasks/1/toggle", "").status == 302)
+  let all = c.get("/")
+  assert(all.body.contains("&lt;milk&gt;") && !all.body.contains("<milk>"))
+  assert(all.body.contains("<title>1 open - Todo</title>"))
+  let remaining = c.get("/?show=open")
+  assert(remaining.body.contains("bread") && !remaining.body.contains("milk"))
+  assert(c.cookie("show").is_some())
+  let remembered = c.get("/")
+  assert(!remembered.body.contains("milk"))
+  assert(post(c, "/tasks/2/delete", "").status == 302)
+  let empty = c.get("/")
+  assert(empty.body.contains("Nothing here."))
+  assert(post(c, "/tasks/9/toggle", "").status == 404)
+}
+
+test "a post without a token changes nothing and an empty title is flashed" {
+  var c = client("")
+  var fields = List < (String, String) >.new()
+  fields.push((String.from("title"), String.from("sneaky")))
+  assert(c.post_form("/tasks", fields).status == 403)
+  let answer = post(c, "/tasks", "   ")
+  let page = c.follow(answer)
+  assert(page.body.contains("A task needs a title"))
+  let api = c.get("/api/tasks")
+  assert(api.body.eq("[]"))
+}
+
+test "tasks survive a restart" {
+  let file = "todo-test.json"
+  let _ = fs.remove_file(file)
+  var first = client(file)
+  assert(post(first, "/tasks", "keep me").status == 302)
+  var again = client(file)
+  let api = again.get("/api/tasks")
+  assert(api.body.contains("keep me"))
+  let _ = fs.remove_file(file)
+}

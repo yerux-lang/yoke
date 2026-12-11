@@ -3,7 +3,10 @@
 //   {{ post.title }}   {{ post['title'] }}   {{ body|safe }}   {{ url_for('blog.update', id=post.id) }}
 //   {% if user %} .. {% elif a == b %} .. {% else %} .. {% endif %}        also `a != b` and `not a`
 //   {% for post in posts %} .. {{ loop.index }} {% if not loop.last %} .. {% endif %} .. {% endfor %}
-//   {% extends 'base.html' %}   {% block content %} .. {% endblock %}   {% include 'nav.html' %}   {# comment #}
+//   {% extends 'base.html' %}   {% block content %} .. {{ super() }} .. {% endblock %}   {% include 'nav.html' %}
+//   {% set total = items|length %}   {% for x in xs %} .. {% else %} nothing {% endfor %}   {# comment #}
+//   comparisons: == != < <= > >= and `x in list`
+//   filters: upper lower capitalize title trim length first last reverse join(', ') default('-') safe e
 //
 // A newline right after `%}` or `#}` is dropped. A missing variable prints nothing.
 import std.json
@@ -119,7 +122,7 @@ pub fn url(links: view List<Link>, endpoint: view String, params: view List < (S
 
 // ───────────────────────── parsing ─────────────────────────
 
-// kinds: 0 text, 1 variable, 2 if, 3 for, 4 block, 5 include, 6 extends
+// kinds: 0 text, 1 variable, 2 if, 3 for, 4 block, 5 include, 6 extends, 7 set
 struct Node { kind: Int, text: String, name: String, body: List<Node>, orelse: List<Node> }
 
 fn leaf(kind: Int, text: view String) -> Node {
@@ -188,6 +191,17 @@ fn parse(all: view List<Piece>, at: mut Int, depth: Int) -> Result<List<Node>, S
     at = at + 1
     if word.eq("extends") { out.push(leaf(6, unquote(rest))) continue }
     if word.eq("include") { out.push(leaf(5, unquote(rest))) continue }
+    if word.eq("set") {
+      let equals = rest.find("=")
+      if equals <= 0 { return Err("`set` needs `set name = value`") }
+      let value = rest.slice(equals + 1, rest.len())
+      let name = rest.slice(0, equals)
+      var node = leaf(7, "")
+      node.text = String.from(value.trim())
+      node.name = String.from(name.trim())
+      out.push(move node)
+      continue
+    }
     if word.eq("if") {
       let node = parse_if(all, at, rest, depth)?
       out.push(move node)
@@ -201,6 +215,10 @@ fn parse(all: view List<Piece>, at: mut Int, depth: Int) -> Result<List<Node>, S
       var node = leaf(3, list)
       node.name = String.from(name.trim())
       node.body = parse(all, at, depth + 1)?
+      if at < all.len() && all.at(at).text.eq("else") {
+        at = at + 1
+        node.orelse = parse(all, at, depth + 1)?
+      }
       expect(all, at, "endfor")?
       out.push(move node)
       continue
@@ -255,7 +273,8 @@ fn parse_source(source: view String) -> Result<List<Node>, String> {
 
 // ───────────────────────── expressions ─────────────────────────
 
-struct Scope { data: json.Value, locals: List<json.Member>, links: List<Link> }
+// `block` and `level` say which definition of a block is being written, for super()
+struct Scope { data: json.Value, locals: List<json.Member>, links: List<Link>, block: String, level: Int }
 
 fn string_value(s: view String) -> json.Value { return json.Value.Str(String.from(s)) }
 
@@ -317,11 +336,191 @@ fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
     let inner = evaluate(env, trimmed(e, 4, e.len()))?
     return Ok(json.Value.Bool(!truthy(inner)))
   }
+  let within = outside(e, " in ")
+  if within >= 0 {
+    let item = evaluate(env, trimmed(e, 0, within))?
+    let all = evaluate(env, trimmed(e, within + 4, e.len()))?
+    return Ok(json.Value.Bool(contains(all, item)))
+  }
+  let ordered = comparison(env, e)?
+  match move ordered {
+    Some(answer) => { return Ok(json.Value.Bool(answer)) }
+    None => {}
+  }
+  let bar = outside(e, "|")
+  if bar >= 0 { return filtered(env, trimmed(e, 0, bar), trimmed(e, bar + 1, e.len())) }
   if e.starts_with("url_for(") && e.ends_with(")") { return link(env, trimmed(e, 8, e.len() - 1)) }
   if e.len() >= 2 && (e.byte(0) == 34 || e.byte(0) == 39) { return Ok(string_value(unquote(e))) }
   var number = 0
   if e.parse_int(number) { return Ok(json.Value.Int(number)) }
   return Ok(path(env, e))
+}
+
+// `<=`, `>=`, `<` and `>` between two numbers or two texts
+fn comparison(env: view Scope, e: view String) -> Result<Option<Bool>, String> {
+  var at = outside(e, "<=")
+  var width = 2
+  var below = true
+  var equal = true
+  if at < 0 {
+    at = outside(e, ">=")
+    below = false
+  }
+  if at < 0 {
+    at = outside(e, "<")
+    width = 1
+    below = true
+    equal = false
+  }
+  if at < 0 {
+    at = outside(e, ">")
+    below = false
+  }
+  if at < 0 { return Ok(Option<Bool>.None) }
+  let left = evaluate(env, trimmed(e, 0, at))?
+  let right = evaluate(env, trimmed(e, at + width, e.len()))?
+  var order = 0
+  match json.as_int(left) {
+    Some(a) => {
+      match json.as_int(right) {
+        Some(b) => { if a < b { order = -1 } else if a > b { order = 1 } }
+        None => { return Err("`{e}` compares a number with something else") }
+      }
+    }
+    None => {
+      let a = shown(left)
+      let b = shown(right)
+      order = a.cmp(b)
+    }
+  }
+  if equal && order == 0 { return Ok(Some(true)) }
+  if below { return Ok(Some(order < 0)) }
+  return Ok(Some(order > 0))
+}
+
+fn contains(all: view json.Value, item: view json.Value) -> Bool {
+  match all {
+    Arr(items) => {
+      let wanted = json.to_string(item)
+      for i in 0..items.len() {
+        if json.to_string(items.at(i)).eq(wanted) { return true }
+      }
+      return false
+    }
+    Str(text) => { return text.find(shown(item)) >= 0 }
+    Obj(members) => {
+      let key = shown(item)
+      for i in 0..members.len() {
+        if members.at(i).key.eq(key) { return true }
+      }
+      return false
+    }
+    _ => { return false }
+  }
+}
+
+fn capitalized(text: view String) -> String {
+  if text.is_empty() { return String.new() }
+  var first = 1
+  while first < text.len() && text.byte(first) >= 128 && text.byte(first) < 192 { first = first + 1 }
+  let head = text.slice(0, first)
+  let tail = text.slice(first, text.len())
+  var out = head.to_upper()
+  out.push_str(tail.to_lower())
+  return move out
+}
+
+fn items_of(value: view json.Value) -> List<json.Value> {
+  match value {
+    Arr(items) => { return items.clone() }
+    _ => { return List<json.Value>.new() }
+  }
+}
+
+// `value|name(argument)`, then the filters after it
+fn filtered(env: view Scope, base: view String, chain: view String) -> Result<json.Value, String> {
+  var value = evaluate(env, base)?
+  var rest = String.from(chain)
+  while !rest.is_empty() {
+    var bar = outside(rest, "|")
+    if bar < 0 { bar = rest.len() }
+    let call = trimmed(rest, 0, bar)
+    var next = bar + 1
+    if next > rest.len() { next = rest.len() }
+    rest = trimmed(rest, next, rest.len())
+    var name = call.clone()
+    var argument = json.Value.Null
+    let open = call.find("(")
+    if open >= 0 {
+      if !call.ends_with(")") { return Err("the filter `{call}` is not closed") }
+      name = trimmed(call, 0, open)
+      let inside = trimmed(call, open + 1, call.len() - 1)
+      if !inside.is_empty() { argument = evaluate(env, inside)? }
+    }
+    value = apply(name, value, argument)?
+  }
+  return Ok(move value)
+}
+
+fn apply(name: view String, value: view json.Value, argument: view json.Value) -> Result<json.Value, String> {
+  if name.eq("safe") || name.eq("e") { return Ok(value.clone()) }
+  if name.eq("default") {
+    match value {
+      Null => { return Ok(argument.clone()) }
+      _ => { return Ok(value.clone()) }
+    }
+  }
+  if name.eq("length") {
+    match value {
+      Arr(items) => { return Ok(json.Value.Int(items.len())) }
+      Obj(members) => { return Ok(json.Value.Int(members.len())) }
+      _ => {
+        let text = shown(value)
+        var count = 0
+        for i in 0..text.len() {
+          if text.byte(i) < 128 || text.byte(i) >= 192 { count = count + 1 }
+        }
+        return Ok(json.Value.Int(count))
+      }
+    }
+  }
+  if name.eq("join") {
+    let items = items_of(value)
+    let separator = shown(argument)
+    var out = String.new()
+    for i in 0..items.len() {
+      if i > 0 { out.push_str(separator) }
+      out.push_str(shown(items.at(i)))
+    }
+    return Ok(json.Value.Str(move out))
+  }
+  if name.eq("first") || name.eq("last") {
+    let items = items_of(value)
+    if items.is_empty() { return Ok(json.Value.Null) }
+    var at = 0
+    if name.eq("last") { at = items.len() - 1 }
+    return Ok(items.at(at).clone())
+  }
+  if name.eq("reverse") {
+    var items = items_of(value)
+    items.reverse()
+    return Ok(json.Value.Arr(move items))
+  }
+  let text = shown(value)
+  if name.eq("upper") { return Ok(json.Value.Str(text.to_upper())) }
+  if name.eq("lower") { return Ok(json.Value.Str(text.to_lower())) }
+  if name.eq("trim") { return Ok(string_value(String.from(text.trim()))) }
+  if name.eq("capitalize") { return Ok(json.Value.Str(capitalized(text))) }
+  if name.eq("title") {
+    let words_list = text.split(" ")
+    var out = String.new()
+    for i in 0..words_list.len() {
+      if i > 0 { out.push_str(" ") }
+      out.push_str(capitalized(String.from(words_list.at(i))))
+    }
+    return Ok(json.Value.Str(move out))
+  }
+  return Err("unknown filter `{name}`")
 }
 
 // the arguments of url_for: the endpoint, then name=expression
@@ -407,10 +606,10 @@ fn shown(v: view json.Value) -> String {
 
 struct Blocks { names: List<String>, bodies: List<List<Node>> }
 
-// the blocks a child template defines, at any depth; the first definition of a name (the most derived) wins
+// the blocks each template of the chain defines, at any depth, the most derived first
 fn collect(nodes: view List<Node>, blocks: mut Blocks) {
   for i in 0..nodes.len() {
-    if nodes.at(i).kind == 4 && !blocks.names.contains(nodes.at(i).text) {
+    if nodes.at(i).kind == 4 {
       blocks.names.push(nodes.at(i).text.clone())
       blocks.bodies.push(copy(nodes.at(i).body))
     }
@@ -427,12 +626,32 @@ fn copy(nodes: view List<Node>) -> List<Node> {
   return move out
 }
 
+// the `level`th definition of a block, or -1
+fn definition(blocks: view Blocks, name: view String, level: Int) -> Int {
+  var seen = 0
+  for i in 0..blocks.names.len() {
+    if !blocks.names.at(i).eq(name) { continue }
+    if seen == level { return i }
+    seen = seen + 1
+  }
+  return -1
+}
+
 fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, blocks: view Blocks, depth: Int, out: mut String) -> Result<Bool, String> {
   if depth > 40 { return Err("templates include each other without end") }
   for i in 0..nodes.len() {
     let kind = nodes.at(i).kind
     if kind == 0 { out.push_str(nodes.at(i).text) } else if kind == 1 {
       var expression = nodes.at(i).text.clone()
+      if expression.eq("super()") {
+        let parent = definition(blocks, env.block, env.level + 1)
+        if parent >= 0 {
+          env.level = env.level + 1
+          emit(templates, env, blocks.bodies.at(parent), blocks, depth + 1, out)?
+          env.level = env.level - 1
+        }
+        continue
+      }
       var safe = false
       if expression.ends_with("|safe") {
         safe = true
@@ -454,21 +673,33 @@ fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, block
             position.put_bool("last", k == items.len() - 1)
             env.locals.push(json.member("loop", position.value()))
             env.locals.push(json.member(nodes.at(i).name, items.at(k).clone()))
+            let mark = env.locals.len()
             emit(templates, env, nodes.at(i).body, blocks, depth, out)?
-            let item = env.locals.pop()
-            let counter = env.locals.pop()
+            while env.locals.len() > mark - 2 { let _ = env.locals.pop() }
           }
+          if items.is_empty() { emit(templates, env, nodes.at(i).orelse, blocks, depth, out)? }
         }
-        _ => {}
+        _ => { emit(templates, env, nodes.at(i).orelse, blocks, depth, out)? }
       }
     } else if kind == 4 {
-      let own = blocks.names.index_of(nodes.at(i).text)
-      if own >= 0 { emit(templates, env, blocks.bodies.at(own), blocks, depth + 1, out)? } else { emit(templates, env, nodes.at(i).body, blocks, depth, out)? }
+      let own = definition(blocks, nodes.at(i).text, 0)
+      if own >= 0 {
+        let outer = env.block.clone()
+        let level = env.level
+        env.block = nodes.at(i).text.clone()
+        env.level = 0
+        emit(templates, env, blocks.bodies.at(own), blocks, depth + 1, out)?
+        env.block = outer.clone()
+        env.level = level
+      } else { emit(templates, env, nodes.at(i).body, blocks, depth, out)? }
     } else if kind == 5 {
       let found = templates.find(nodes.at(i).text)
       if found < 0 { return Err("no template '{nodes.at(i).text}'") }
       let included = parse_source(templates.sources.at(found))?
       emit(templates, env, included, blocks, depth + 1, out)?
+    } else if kind == 7 {
+      let value = evaluate(env, nodes.at(i).text)?
+      env.locals.push(json.member(nodes.at(i).name, move value))
     }
   }
   return Ok(true)
@@ -480,19 +711,19 @@ pub fn render(templates: view Templates, name: view String, data: json.Value, li
   var current = String.from(name)
   var copies = List<Link>.new()
   for i in 0..links.len() { copies.push(Link { endpoint: links.at(i).endpoint.clone(), rule: links.at(i).rule.clone() }) }
-  var env = Scope { data: move data, locals: List<json.Member>.new(), links: move copies }
+  var env = Scope { data: move data, locals: List<json.Member>.new(), links: move copies, block: String.new(), level: 0 }
   for depth in 0..20 {
     let found = templates.find(current)
     if found < 0 { return Err("no template '{current}'") }
     let nodes = parse_source(templates.sources.at(found))?
     var parent = String.new()
     for i in 0..nodes.len() { if nodes.at(i).kind == 6 { parent = nodes.at(i).text.clone() } }
+    collect(nodes, blocks)
     if parent.is_empty() {
       var out = String.new()
       emit(templates, env, nodes, blocks, 0, out)?
       return Ok(move out)
     }
-    collect(nodes, blocks)
     current = parent.clone()
   }
   return Err("templates extend each other without end")

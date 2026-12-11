@@ -5,7 +5,7 @@ import yoke
 import std.json
 import std.io
 
-pub fn register_routes(app: mut yoke.App<db.Flaskr>) {
+pub fn register_routes(app: mut yoke.App<db.Blog>) {
   app.get("/", "index", index)
   app.get("/api/posts", "api", api)
   app.post("/upload", "upload", upload)
@@ -15,7 +15,7 @@ pub fn register_routes(app: mut yoke.App<db.Flaskr>) {
   app.post("/<int:id>/delete", "delete", delete)
 }
 
-fn index(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn index(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   let posts = site.db.with(|data| { return data.rows() })
   var page = json.record()
   page.put("posts", move posts)
@@ -23,7 +23,7 @@ fn index(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yok
 }
 
 // the post of the URL, which must be the user's: 404 when there is none, 403 when it is of someone else
-fn get_post(site: view db.Flaskr, c: view yoke.Context) -> Result<json.Value, yoke.Abort> {
+fn get_post(site: view db.Blog, c: view yoke.Context) -> Result<json.Value, yoke.Abort> {
   let user = auth.login_required(c)?
   let id = c.view_int("id")
   let found = site.db.with(|data| {
@@ -36,7 +36,7 @@ fn get_post(site: view db.Flaskr, c: view yoke.Context) -> Result<json.Value, yo
   return Ok(found.1.clone())
 }
 
-fn create(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn create(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   let user = auth.login_required(c)?
   if c.method.eq("POST") {
     let title = c.form("title")
@@ -56,7 +56,7 @@ fn create(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yo
   return c.render("blog/create.html", data.value())
 }
 
-fn update(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn update(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   var post = get_post(site, c)?
   if c.method.eq("POST") {
     let title = c.form("title")
@@ -78,7 +78,7 @@ fn update(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yo
   return c.render("blog/update.html", page.value())
 }
 
-fn delete(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn delete(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   let post = get_post(site, c)?
   let id = c.view_int("id")
   let _ = site.db.with(|data| {
@@ -88,11 +88,11 @@ fn delete(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yo
   return c.redirect_to("blog.index")
 }
 
-fn api(site: view db.Flaskr, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn api(site: view db.Blog, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   return Ok(yoke.json_response(site.db.with(|data| data.rows())))
 }
 
-fn upload(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn upload(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   let user = auth.login_required(c)?
   let title = c.form("title").trim()
   if title.is_empty() || title.len() > 256 || c.files.len() != 1 || !c.files.at(0).name.eq("draft") {
@@ -107,7 +107,7 @@ fn upload(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yo
   return c.redirect_to("blog.index")
 }
 
-fn attachment(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn attachment(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   let _ = auth.login_required(c)?
   if site.upload_directory.is_empty() { return Err(yoke.abort_with(503, "attachments are disabled")) }
   if c.files.len() != 1 || !c.files.at(0).name.eq("attachment") {

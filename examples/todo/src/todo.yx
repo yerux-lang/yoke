@@ -1,0 +1,187 @@
+// A task list: forms with CSRF protection, flashed messages, a signed cookie that remembers the filter,
+// a JSON API and a JSON file that keeps the tasks between runs.
+import yoke
+import std.fs
+import std.json
+import std.time
+
+pub struct Task { id: Int, title: String, done: Bool }
+
+derive Clone for Task
+
+pub struct Saved { tasks: List<Task>, last_id: Int }
+
+derive Clone for Saved
+
+/// What every request shares. Writers take the `writing` flag, so the file is written outside the data lock.
+pub struct Todo { data: Locked<Saved>, writing: Atomic<Bool>, file: String }
+
+pub enum Change { Add(String), Toggle(Int), Delete(Int) }
+
+fn encode(tasks: view List<Task>) -> json.Value {
+  var out = List<json.Value>.new()
+  for i in 0..tasks.len() {
+    var item = json.record()
+    item.put_int("id", tasks.at(i).id)
+    item.put_str("title", tasks.at(i).title)
+    item.put_bool("done", tasks.at(i).done)
+    out.push(item.value())
+  }
+  return json.Value.Arr(move out)
+}
+
+fn decode(source: view String) -> Result<Saved, String> {
+  let value = match json.parse(source) {
+    Ok(found) => { move found }
+    Err(_) => { return Err("the task file is not JSON") }
+  }
+  var all = Saved { tasks: List<Task>.new(), last_id: 0 }
+  match value {
+    json.Value.Arr(items) => {
+      for i in 0..items.len() {
+        let id = json.get_int(items.at(i), "id").unwrap_or(0)
+        let title = json.get_str(items.at(i), "title").unwrap_or(String.new())
+        if id <= 0 || title.is_empty() { return Err("the task file has an invalid task") }
+        if id > all.last_id { all.last_id = id }
+        all.tasks.push(Task { id: id, title: move title, done: json.get_bool(items.at(i), "done").unwrap_or(false) })
+      }
+    }
+    _ => { return Err("the task file is not a list") }
+  }
+  return Ok(move all)
+}
+
+/// `file` empty keeps the tasks in memory only.
+pub fn open(file: view String) -> Result<Todo, String> {
+  var all = Saved { tasks: List<Task>.new(), last_id: 0 }
+  if !file.is_empty() && fs.exists(file) {
+    let source = fs.read_to_string(file).map_err(|problem| problem.message.clone())?
+    all = decode(source)?
+  }
+  return Ok(Todo { data: Locked.new(move all), writing: Atomic<Bool>.new(false), file: file.clone() })
+}
+
+fn release(writing: view Atomic<Bool>) { writing.store(false) }
+
+fn save(file: view String, tasks: view List<Task>) -> Bool {
+  if file.is_empty() { return true }
+  let temp = "{file}.tmp"
+  if fs.write(temp, json.to_string(encode(tasks))).is_err() { return false }
+  return fs.rename(temp, file).is_ok()
+}
+
+impl Todo {
+  fn tasks(view self) -> List<Task> { return self.data.with(|data| data.tasks.clone()) }
+
+  /// 200, or the status that says why nothing changed. The change is on disk before readers see it.
+  fn apply(view self, change: view Change) -> Int {
+    let started = time.monotonic_ns()
+    while !self.writing.compare_swap(false, true) {
+      if time.monotonic_ns() - started >= 2000000000 { return 503 }
+      time.sleep_ms(1)
+    }
+    defer release(self.writing)
+    var next = self.data.with(|data| data.clone())
+    match change {
+      Change.Add(title) => {
+        if next.tasks.len() >= 1000 { return 409 }
+        next.last_id = next.last_id + 1
+        next.tasks.push(Task { id: next.last_id, title: title.clone(), done: false })
+      }
+      Change.Toggle(id) => {
+        var found = false
+        for i in 0..next.tasks.len() {
+          if next.tasks.at(i).id == id {
+            next.tasks[i].done = !next.tasks.at(i).done
+            found = true
+          }
+        }
+        if !found { return 404 }
+      }
+      Change.Delete(id) => {
+        var at = -1
+        for i in 0..next.tasks.len() {
+          if next.tasks.at(i).id == id { at = i }
+        }
+        if at < 0 { return 404 }
+        let _ = next.tasks.remove(at)
+      }
+    }
+    if !save(self.file, next.tasks) { return 503 }
+    self.data.with(|data| {
+      data.tasks = next.tasks.clone()
+      data.last_id = next.last_id
+      return 0
+    })
+    return 200
+  }
+}
+
+fn index(state: view Todo, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var show = String.from("all")
+  match c.arg("show") {
+    Some(asked) => {
+      if asked.eq("open") || asked.eq("done") { show = asked.clone() }
+      let _ = c.set_signed_cookie("show", show, 2592000)?
+    }
+    None => { show = c.signed_cookie("show").unwrap_or(String.from("all")) }
+  }
+  let tasks = state.tasks()
+  var shown = List<Task>.new()
+  var open = 0
+  for i in 0..tasks.len() {
+    if !tasks.at(i).done { open = open + 1 }
+    if show.eq("all") || (show.eq("done") && tasks.at(i).done) || (show.eq("open") && !tasks.at(i).done) {
+      shown.push(tasks.at(i).clone())
+    }
+  }
+  var data = json.record()
+  data.put("tasks", encode(shown))
+  data.put_int("open", open)
+  return c.render("index.html", data.value())
+}
+
+fn changed(state: view Todo, c: mut yoke.Context, change: view Change) -> Result<yoke.Response, yoke.Abort> {
+  let status = state.apply(change)
+  if status != 200 { return Err(yoke.abort(status)) }
+  return c.redirect_to("index")
+}
+
+fn add(state: view Todo, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let raw = c.form("title")
+  let title = String.from(raw.trim())
+  if title.is_empty() || title.len() > 200 {
+    c.flash("A task needs a title of at most 200 bytes.")
+    return c.redirect_to("index")
+  }
+  return changed(state, c, Change.Add(move title))
+}
+
+fn toggle(state: view Todo, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return changed(state, c, Change.Toggle(c.view_int("id")))
+}
+
+fn delete(state: view Todo, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return changed(state, c, Change.Delete(c.view_int("id")))
+}
+
+fn api(state: view Todo, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.json_response(encode(state.tasks())))
+}
+
+impl yoke.Application for Todo {
+  fn setup(view self, app: mut yoke.App<Todo>) {
+    app.get("/", "index", index)
+    app.post("/tasks", "add", add)
+    app.post("/tasks/<int:id>/toggle", "toggle", toggle)
+    app.post("/tasks/<int:id>/delete", "delete", delete)
+    app.get("/api/tasks", "api", api)
+  }
+}
+
+pub fn configuration(secret: view String) -> yoke.Config {
+  var cfg = yoke.configure(secret)
+  cfg.template_folder = String.from("templates")
+  cfg.csrf = true
+  return move cfg
+}

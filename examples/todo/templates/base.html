@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Todo{% endblock %}</title>
+<style>body{font:16px system-ui,sans-serif;max-width:36rem;margin:2rem auto;padding:0 1rem}li{display:flex;gap:.5rem;margin:.3rem 0}li form{display:inline}.done{text-decoration:line-through;color:#888}.flash{background:#fe9;padding:.5rem}</style>
+{% for message in get_flashed_messages() %}<p class="flash">{{ message }}</p>
+{% endfor %}
+{% block content %}{% endblock %}
+</html>

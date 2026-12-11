@@ -1,0 +1,74 @@
+import yoke
+import testing
+import std.http.server
+
+struct Site {}
+
+fn page(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.endpoint.clone()))
+}
+
+fn bake(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let _ = c.set_signed_cookie("who", "Ada; the first", 60)?
+  let _ = c.set_cookie("theme", "dark", 0)?
+  return Ok(yoke.text("ok"))
+}
+
+fn who(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.signed_cookie("who").unwrap_or(String.from("nobody"))))
+}
+
+fn other(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.signed_cookie("theme").unwrap_or(String.from("unsigned"))))
+}
+
+fn bad(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let _ = c.set_cookie("x", "a; Path=/evil", 0)?
+  return Ok(yoke.text("ok"))
+}
+
+fn forbid(_site: view Site, _c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  return Err(yoke.abort(403))
+}
+
+fn admin(app: mut yoke.App<Site>) {
+  app.before_blueprint_request(forbid)
+  app.get("/", "home", page)
+}
+
+fn open_part(app: mut yoke.App<Site>) { app.get("/", "home", page) }
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/bake", "bake", bake)
+    app.get("/who", "who", who)
+    app.get("/other", "other", other)
+    app.get("/bad", "bad", bad)
+    app.register_blueprint("/admin", "admin", admin)
+    app.register_blueprint("/open", "administration", open_part)
+  }
+}
+
+fn client() -> testing.Client<Site> {
+  return testing.client(Site {}, yoke.configure("a test secret at least thirty-two bytes long"))
+}
+
+test "a hook of a blueprint runs for that blueprint only" {
+  var c = client()
+  assert(c.get("/admin/").status == 403)
+  let free = c.get("/open/")
+  assert(free.status == 200 && free.body.eq("administration.home"))
+}
+
+test "signed cookies keep any text and refuse unsigned or moved values" {
+  var c = client()
+  let before = c.get("/who")
+  assert(before.body.eq("nobody"))
+  assert(c.get("/bake").status == 200)
+  let after = c.get("/who")
+  assert(after.body.eq("Ada; the first"))
+  let theme = c.get("/other")
+  assert(theme.body.eq("unsigned"))
+  assert(c.cookie("theme").unwrap().eq("dark"))
+  assert(c.get("/bad").status == 500)
+}

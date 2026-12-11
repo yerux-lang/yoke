@@ -1,6 +1,6 @@
 # Yoke
 
-A web microframework over `std.http.server`. Install Yerux from upstream revision `c6fa8d8` or a compatible newer release. Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 2.0.0 or newer. Clone Yoke beside your app and add the path dependency below. Run `yerux lock` in your app before running it.
 
 ```toml
 [dependencies]
@@ -30,15 +30,18 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 | `request.args` / `form` / `files` / `get_json()` | `c.arg(n)` / `c.form(n)` / `c.files` / `c.json_body()?` |
 | `request.headers` / `cookies` | `c.header(n)` / `c.cookie(n)` |
 | `session[k]` | `c.session_get` / `session_set` / `session_pop` / `session_clear` (signed cookie) |
+| `response.set_cookie`, `delete_cookie` | `c.set_cookie(n, v, max_age_s)`, `c.delete_cookie(n)` |
+| signed cookies (`itsdangerous`) | `c.set_signed_cookie(n, v, max_age_s)`, `c.signed_cookie(n)` |
 | `g` | `c.set_g(n, json)` / `c.g(n)` |
 | `flash`, `get_flashed_messages()` | `c.flash(msg)`, and the same call in templates |
 | `redirect(url_for(..))` | `c.redirect_to("blog.index")`, `c.url_for`, `c.url_with(endpoint, name, value)` |
 | `abort(404)` | `return Err(yoke.abort(404))` (`?` carries it out of helpers) |
 | `@login_required` | a function that returns `Result<Int, yoke.Abort>`, called with `?` |
 | `before_request`, `after_request`, `errorhandler` | methods of `app`, in `setup` |
+| `Blueprint.before_request` | `app.before_blueprint_request(hook)` inside the blueprint's `register` |
 | `render_template("x.html", a=..)` | `c.render("x.html", json_object)` |
 | `app.config`, `from_file` | `yoke.configure(key)`, `cfg.from_toml(file)`, `cfg.from_env()` |
-| `app.test_client()` | `import yoke.testing`, `testing.client(app, cfg)` |
+| `app.test_client()` | `import yoke.testing`, `testing.client(app, cfg)`; `get`, `post_form`, `post_json`, `follow`, `cookie` |
 
 `cfg.from_env()` returns a result and applies typed overrides for `YOKE_SECRET_KEY`, `YOKE_STATIC_FOLDER`,
 `YOKE_TEMPLATE_FOLDER`, `YOKE_MAX_BODY`, `YOKE_SESSION_LIFETIME`, `YOKE_SECURE_COOKIES` and `YOKE_CSRF`.
@@ -50,14 +53,18 @@ in an existing directory and returns the generated name. Choose a directory outs
 
 ## Templates
 
-`{{ a.b }}`, `{{ a['b'] }}`, `{{ x|safe }}`, `url_for('name', k=expr)`, `if`/`elif`/`else`, `for` (with `loop.index`,
-`loop.first`, `loop.last`), `extends`, `block`, `include`, comments, `==`, `!=`, `not`, `and`, `or`. Every value is
-escaped unless `|safe`. A subset of Jinja: no filters besides `safe`, no `set`, no macros, no arithmetic.
+`{{ a.b }}`, `{{ a['b'] }}`, `url_for('name', k=expr)`, `if`/`elif`/`else`, `for` (with `else`, `loop.index`,
+`loop.first`, `loop.last`), `set`, `extends`, `block` with `{{ super() }}`, `include` and comments.
+Expressions have `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not`, `and`, `or`. Filters can be chained:
+`upper`, `lower`, `capitalize`, `title`, `trim`, `length`, `first`, `last`, `reverse`, `join(', ')`,
+`default('-')` (for a missing value), `safe` and `e`. Every value is escaped unless the expression ends in
+`|safe`. A subset of Jinja: no macros, no arithmetic.
 
 ## Five-minute tour
 
 From `examples/hello`, run `yerux run` for a named route and `yerux test src` for its in-process test.
-Move on to [checks](examples/checks/) for routing, config and request bodies and to [Flaskr](examples/flaskr/)
+Move on to [checks](examples/checks/) for routing, config and request bodies, to [Todo](examples/todo/) for a complete
+small app with persistence and to [Blog](examples/blog/)
 for accounts, forms, the JSON API and uploads. Run `bash check.sh` from the package root for all three.
 
 ## Deployment scope
@@ -66,5 +73,5 @@ for accounts, forms, the JSON API and uploads. Run `bash check.sh` from the pack
   the token automatically. Signed session cookies are readable by the client. Enable `secure_cookies` behind HTTPS.
 - `setup` builds a route table per request. Keep persistent request-to-request state in the application struct,
   for example in `Locked<T>`.
-- The server listens on loopback. The library omits a reloader and debugger. Flaskr ships its own CLI and keeps
+- The server listens on loopback. The library omits a reloader and debugger. The blog ships its own CLI and keeps
   accounts and posts in memory.

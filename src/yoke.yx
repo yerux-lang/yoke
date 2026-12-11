@@ -15,6 +15,7 @@ import std.base64
 import std.config
 import std.crypto
 import std.fs
+import std.hash
 import std.http.server
 import std.io
 import std.json
@@ -197,6 +198,9 @@ pub struct App<S> {
   before: List<fn(view S, mut Context) -> Result<Option<Response>,
   Abort>>,
   after: List<fn(view S, mut Context, mut Response)>,
+  /// blueprint names and their own hooks
+  scopes: List<String>,
+  scoped: List<fn(view S, mut Context) -> Result<Option<Response>, Abort>>,
   error_codes: List<Int>,
   error_views: List<fn(view S, mut Context, view Abort) -> Result<Response,
   Abort>>,
@@ -218,6 +222,8 @@ fn new_app<S>() -> App<S> {
     links: List<template.Link>.new(),
     before: List<fn(view S, mut Context) -> Result<Option<Response>, Abort>>.new(),
     after: List<fn(view S, mut Context, mut Response)>.new(),
+    scopes: List<String>.new(),
+    scoped: List<fn(view S, mut Context) -> Result<Option<Response>, Abort>>.new(),
     error_codes: List<Int>.new(),
     error_views: List<fn(view S, mut Context, view Abort) -> Result<Response, Abort>>.new(),
     prefix: String.new(),
@@ -296,6 +302,13 @@ impl < S > App<S> {
     self.before.push(move hook)
   }
 
+  /// Inside a blueprint's `register`: runs before the views of that blueprint (and of those nested in it)
+  /// only, after the hooks of the whole application.
+  fn before_blueprint_request(mut self, hook: fn(view S, mut Context) -> Result<Option<Response>, Abort>) {
+    self.scopes.push(self.name.clone())
+    self.scoped.push(move hook)
+  }
+
   fn after_request(mut self, hook: fn(view S, mut Context, mut Response)) {
     self.after.push(move hook)
   }
@@ -331,6 +344,10 @@ pub struct Context {
   csrf_enabled: Bool,
   links: List<template.Link>,
   templates: Shared<template.Templates>,
+  secret: String,
+  secure_cookies: Bool,
+  /// Set-Cookie lines to add to the answer
+  cookies: List<String>,
 }
 
 fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -382,6 +399,59 @@ impl Context {
       if equals > 0 && pair.slice(0, equals).eq(name) { return Some(pair.slice(equals + 1, pair.len())) }
     }
     return None
+  }
+
+  /// Ask the browser to keep `value` for `max_age_s` seconds (0: until it closes). The cookie is HttpOnly,
+  /// SameSite=Lax and, with `secure_cookies`, Secure. The value may not hold spaces, quotes, commas,
+  /// semicolons or backslashes; the visitor can read and change it (see `set_signed_cookie`).
+  fn set_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort> {
+    if !cookie_token(name, false) || !cookie_token(value, true) || name.len() + value.len() > 4000 {
+      return Err(abort_with(500, "the cookie {name} has a character or a length that a cookie cannot carry"))
+    }
+    var age = String.new()
+    if max_age_s > 0 { age = "; Max-Age={max_age_s}" }
+    var secure = ""
+    if self.secure_cookies { secure = "; Secure" }
+    self.cookies.push("{name}={value}; Path=/; HttpOnly; SameSite=Lax{age}{secure}")
+    return Ok(true)
+  }
+
+  /// Like `set_cookie` for any text, readable by the visitor but not forgeable: it is signed with the secret
+  /// key together with its name and expiry. `max_age_s` also bounds how long the signature is accepted.
+  fn set_signed_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort> {
+    var expires = 0
+    if max_age_s > 0 { expires = now_s() + max_age_s }
+    var payload = json.record()
+    payload.put_str("v", value)
+    payload.put_int("x", expires)
+    let encoded = base64.encode(payload.to_json())
+    let stored = "{encoded}.{cookie_signature(self.secret, name, encoded)}"
+    return self.set_cookie(name, stored, max_age_s)
+  }
+
+  /// The value of a cookie that `set_signed_cookie` wrote and that has not expired.
+  fn signed_cookie(view self, name: view String) -> Option<String> {
+    let stored = self.cookie(name)?
+    let dot = stored.find(".")
+    if dot < 0 { return None }
+    let encoded = stored.slice(0, dot)
+    let signature = stored.slice(dot + 1, stored.len())
+    if !crypto.constant_time_eq(cookie_signature(self.secret, name, encoded), signature) { return None }
+    let text = match base64.decode(encoded) {
+      Ok(value) => { move value }
+      Err(_) => { return None }
+    }
+    let payload = match json.parse(text) {
+      Ok(value) => { move value }
+      Err(_) => { return None }
+    }
+    let expires = json.get_int(payload, "x")?
+    if expires != 0 && expires < now_s() { return None }
+    return json.get_str(payload, "v")
+  }
+
+  fn delete_cookie(mut self, name: view String) {
+    self.cookies.push("{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
   }
 
   /// The body read as JSON; a 400 when it is not.
@@ -545,6 +615,20 @@ impl Context {
 
 fn now_s() -> Int { return time.unix_nanos() / 1000000000 }
 
+fn cookie_token(text: view String, value: Bool) -> Bool {
+  if text.is_empty() && !value { return false }
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b <= 32 || b >= 127 || b == 34 || b == 44 || b == 59 || b == 92 { return false }
+    if !value && b == 61 { return false }
+  }
+  return true
+}
+
+fn cookie_signature(secret: view String, name: view String, payload: view String) -> String {
+  return hash.hmac_sha256(secret, "yoke-cookie:{name}:{payload}")
+}
+
 // the cookie holds {"v": {..}, "x": expiry} in base64, signed: the client can read it and can not change it
 fn read_session(req: view server.Request, cfg: view Config) -> Map<String, String> {
   var out = Map<String, String>.new()
@@ -667,6 +751,9 @@ impl < S: Application > Server<S> {
       csrf_enabled: self.cfg.csrf,
       links: move links,
       templates: self.templates.clone(),
+      secret: self.cfg.secret_key.clone(),
+      secure_cookies: self.cfg.secure_cookies,
+      cookies: List<String>.new(),
     })
   }
 
@@ -689,6 +776,15 @@ impl < S: Application > Server<S> {
     if !c.csrf_valid() { return Err(abort_with(403, "invalid CSRF token")) }
     for i in 0..app.before.len() {
       match app.before.at(i)(self.app, c)? {
+        Some(answer) => { return Ok(move answer) }
+        None => {}
+      }
+    }
+    for i in 0..app.scoped.len() {
+      var inside = app.scopes.at(i).clone()
+      if !inside.is_empty() { inside.push_str(".") }
+      if !c.endpoint.starts_with(inside) { continue }
+      match app.scoped.at(i)(self.app, c)? {
         Some(answer) => { return Ok(move answer) }
         None => {}
       }
@@ -746,6 +842,7 @@ impl < S: Application > server.Handler for Server<S> {
         return error_page(abort_with(500, "the session does not fit in a cookie"))
       }
     }
+    for i in 0..c.cookies.len() { server.add_header(answer, "Set-Cookie", c.cookies.at(i)) }
     return move answer
   }
 }

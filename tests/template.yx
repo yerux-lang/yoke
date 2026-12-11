@@ -1,0 +1,40 @@
+import template
+import std.json
+
+fn page(source: view String, data: view String) -> String {
+  var all = template.templates()
+  all.add("page", source)
+  return template.render(all, "page", json.parse(data).unwrap(), List<template.Link>.new()).unwrap()
+}
+
+fn expect(source: view String, data: view String, wanted: view String) {
+  let made = page(source, data)
+  if !made.eq(wanted) {
+    print("got: {made}")
+    assert(false)
+  }
+}
+
+test "filters chain and escape their result" {
+  expect("{{{{ name|trim|title }}}}", "{{\"name\":\"  ada LOVELACE \"}}", "Ada Lovelace")
+  expect("{{{{ tags|join(', ')|upper }}}} {{{{ tags|length }}}}", "{{\"tags\":[\"a\",\"b\"]}}", "A, B 2")
+  expect("{{{{ missing|default('<none>') }}}}", "{{}}", "&lt;none&gt;")
+  expect("{{{{ tags|reverse|first }}}}{{{{ tags|last }}}}", "{{\"tags\":[\"a\",\"b\"]}}", "bb")
+  expect("{{{{ html|safe }}}}", "{{\"html\":\"<b>\"}}", "<b>")
+}
+
+test "set, for-else, comparisons and membership" {
+  expect("{{% set n = xs|length %}}{{% if n > 1 %}}many{{% else %}}few{{% endif %}}", "{{\"xs\":[1,2,3]}}", "many")
+  expect("{{% for x in xs %}}{{{{ x }}}}{{% else %}}none{{% endfor %}}", "{{\"xs\":[]}}", "none")
+  expect("{{% for x in xs %}}{{% set y = x %}}{{{{ y }}}}{{{{ loop.index }}}}{{% endfor %}}", "{{\"xs\":[7,8]}}", "7182")
+  expect("{{% if 'b' in xs and 3 <= 3 and not 'z' in xs %}}ok{{% endif %}}", "{{\"xs\":[\"a\",\"b\"]}}", "ok")
+}
+
+test "super() writes the block of the parent through every level" {
+  var all = template.templates()
+  all.add("base", "<{{% block title %}}Site{{% endblock %}}>")
+  all.add("section", "{{% extends 'base' %}}{{% block title %}}Blog - {{{{ super() }}}}{{% endblock %}}")
+  all.add("post", "{{% extends 'section' %}}{{% block title %}}Post - {{{{ super() }}}}{{% endblock %}}")
+  let made = template.render(all, "post", json.parse("{{}}").unwrap(), List<template.Link>.new()).unwrap()
+  assert(made.eq("<Post - Blog - Site>"))
+}

@@ -1,5 +1,5 @@
 [package]
-name = "flaskr"
+name = "blog"
 version = "0.1.0"
 
 [dependencies]

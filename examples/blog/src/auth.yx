@@ -4,7 +4,7 @@ import yoke
 import std.crypto
 import std.json
 
-pub fn register_routes(app: mut yoke.App<db.Flaskr>) {
+pub fn register_routes(app: mut yoke.App<db.Blog>) {
   app.before_request(load_logged_in_user)
   app.route("GET,POST", "/register", "register", register)
   app.route("GET,POST", "/login", "login", login)
@@ -25,7 +25,7 @@ pub fn login_required(c: view yoke.Context) -> Result<Int, yoke.Abort> {
   return Err(yoke.redirect_instead(c.url_for("auth.login")?))
 }
 
-fn load_logged_in_user(site: view db.Flaskr, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+fn load_logged_in_user(site: view db.Blog, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
   var id = 0
   match c.session_get("user_id") {
     Some(stored) => { if !stored.parse_int(id) { return Ok(None) } }
@@ -51,7 +51,7 @@ fn missing(username: view String, password: view String) -> String {
   return ""
 }
 
-fn register(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn register(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   if c.method.eq("POST") {
     let username = c.form("username")
     let password = c.form("password")
@@ -72,7 +72,7 @@ fn register(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, 
   return c.render("auth/register.html", data.value())
 }
 
-fn login(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn login(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   if c.method.eq("POST") {
     let username = c.form("username")
     let password = c.form("password")
@@ -96,7 +96,7 @@ fn login(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yok
   return c.render("auth/login.html", data.value())
 }
 
-fn logout(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+fn logout(site: view db.Blog, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
   c.session_clear()
   return c.redirect_to("blog.index")
 }

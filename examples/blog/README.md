@@ -1,4 +1,4 @@
-# Flaskr blog
+# Blog
 
 Run `yerux run` for an in-process tutorial, or `yerux test src` for authorization, CSRF and upload checks.
 Run `yerux run src/main.yx -- --help` for the CLI. To serve it, set `YOKE_SECRET_KEY` to a private random
@@ -13,5 +13,5 @@ with a JSON identifier and byte count. Each attachment is limited to 256 KiB and
 received under a generated name, independent of the client filename. The app does not serve
 attachments back to clients.
 
-The server reads the standard `YOKE_*` options described in the package README. Flaskr keeps CSRF
+The server reads the standard `YOKE_*` options described in the package README. The blog keeps CSRF
 enabled. Run `yerux run src/main.yx -- check-config` to validate settings before serving.

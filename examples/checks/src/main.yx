@@ -1,4 +1,4 @@
-// What the flaskr tutorial does not touch: JSON, headers, cookies, uploads, error handlers, hooks, nested
+// What the blog does not touch: JSON, headers, cookies, uploads, error handlers, hooks, nested
 // blueprints, typed segments, configuration from TOML and the limits.
 import yoke
 import yoke.testing

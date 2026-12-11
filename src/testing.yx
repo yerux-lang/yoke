@@ -68,6 +68,20 @@ impl < S: yoke.Application > Client<S> {
     return self.request("GET", target, "", "")
   }
 
+  /// GET the `Location` of a redirect.
+  fn follow(mut self, answer: view server.Response) -> server.Response {
+    let location = header(answer, "Location")
+    assert(!location.is_empty())
+    return self.get(location)
+  }
+
+  /// The value of a cookie the client holds.
+  fn cookie(view self, name: view String) -> Option<String> {
+    let at = self.cookies.find(name)
+    if at < 0 { return None }
+    return Some(self.cookies.vals.at(at).clone())
+  }
+
   /// Posts the fields as a form.
   fn post_form(mut self, target: view String, fields: view List < (String, String) >) -> server.Response {
     var body = String.new()
