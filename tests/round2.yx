@@ -1,0 +1,188 @@
+// Permanent sessions, converters and url_defaults of your own, template filters, globals and call blocks,
+// category filters for flashes, secure_filename and what an error page may say.
+import yoke
+import testing
+import std.json
+import std.http.server
+
+struct Site {}
+
+fn is_slug(value: view String) -> Bool {
+  if value.is_empty() { return false }
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) { return false }
+  }
+  return true
+}
+
+fn tag(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("tag {c.view_arg("name")}"))
+}
+
+fn keep(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_set("user", "ada")
+  c.session_permanent(true)
+  return Ok(yoke.text("kept"))
+}
+
+fn brief(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_set("user", "ada")
+  return Ok(yoke.text("brief"))
+}
+
+fn who(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.session_get("user").unwrap_or(String.from("nobody"))))
+}
+
+fn leave(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_clear()
+  return Ok(yoke.text("gone"))
+}
+
+fn home(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("{c.url_for("home")?} {c.url_with("home", "lang", "en")?} {c.url_for("about")?}"))
+}
+
+fn about(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.render_string("{{{{ url_for('home') }}}} {{{{ url_for('home', lang='fr') }}}}", json.record().value())
+}
+
+fn language(c: view yoke.Context, endpoint: view String, found: mut List<(String, String)>) {
+  // the rule of `about` has no `lang`, so what is offered for it is not used
+  found.push((String.from("lang"), String.from("es")))
+}
+
+fn shout(text: view String, argument: view String) -> String {
+  return "{text.to_upper()}{argument}"
+}
+
+fn filters(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var data = json.record()
+  data.put_str("name", "ada<")
+  return c.render_string("{{{{ name|shout('!') }}}}|{{{{ name|shout }}}}|{{{{ site }}}}|{{{{ name|shout|safe }}}}|{{{{ name|trim|shout('?') }}}}", data.value())
+}
+
+fn flashes(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.flash_as("error", "bad")
+  c.flash_as("info", "fine")
+  c.flash_as("error", "worse")
+  return c.render_string("{{% for m in get_flashed_messages(category_filter=['error']) %}}[{{{{ m }}}}]{{% endfor %}}{{% for f in get_flashed_messages(with_categories=true, category_filter=['info', 'x']) %}}{{{{ f.category }}}}={{{{ f.message }}}};{{% endfor %}}{{% for m in get_flashed_messages() %}}<{{{{ m }}}}>{{% endfor %}}", json.record().value())
+}
+
+fn crash(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.render_string("{{% bogus %}}", json.record().value())
+}
+
+fn maintenance(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.abort_with(503, "back at noon"))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.converter("slug", is_slug)
+    app.url_defaults(language)
+    app.template_filter("shout", shout)
+    app.get("/tag/<slug:name>", "tag", tag)
+    app.get("/keep", "keep", keep)
+    app.get("/brief", "brief", brief)
+    app.get("/who", "who", who)
+    app.get("/leave", "leave", leave)
+    app.get("/<lang>/home", "home", home)
+    app.get("/about", "about", about)
+    app.get("/filters", "filters", filters)
+    app.get("/flashes", "flashes", flashes)
+    app.get("/crash", "crash", crash)
+    app.get("/maintenance", "maintenance", maintenance)
+  }
+}
+
+fn config() -> yoke.Config {
+  var cfg = yoke.configure("a secret only for the tests, 32 bytes")
+  cfg.add_global("site", json.Value.Str(String.from("Yoke <1>")))
+  return move cfg
+}
+
+test "a converter of your own decides which URLs reach the view" {
+  var client = testing.client(Site {}, config())
+  assert(client.get("/tag/yerux-2").body.eq("tag yerux-2"))
+  assert_eq(client.get("/tag/Yerux").status, 404)
+  assert_eq(client.get("/tag/a_b").status, 404)
+}
+
+test "a permanent session says how long the cookie lives, an ordinary one dies with the browser" {
+  var client = testing.client(Site {}, config())
+  let ordinary = client.get("/brief")
+  assert(testing.header(ordinary, "Set-Cookie").starts_with("session="))
+  assert(!testing.header(ordinary, "Set-Cookie").contains("Max-Age"))
+  let permanent = client.get("/keep")
+  assert(testing.header(permanent, "Set-Cookie").contains("Max-Age=2678400"))
+  assert(testing.header(permanent, "Set-Cookie").contains("HttpOnly"))
+  // it is renewed by each request that follows, and still holds the values
+  let again = client.get("/who")
+  assert(again.body.eq("ada"))
+  assert(testing.header(again, "Set-Cookie").contains("Max-Age=2678400"))
+  // clearing it ends it
+  let ended = client.get("/leave")
+  assert(testing.header(ended, "Set-Cookie").contains("Max-Age=0"))
+  assert(client.get("/who").body.eq("nobody"))
+}
+
+test "url_defaults fills what the caller leaves out, in views and templates" {
+  var client = testing.client(Site {}, config())
+  assert(client.get("/it/home").body.eq("/es/home /en/home /about"))
+  assert(client.get("/about").body.eq("/es/home /fr/home"))
+}
+
+test "filters and globals of your own are escaped like any value" {
+  var client = testing.client(Site {}, config())
+  assert(client.get("/filters").body.eq("ADA&lt;!|ADA&lt;|Yoke &lt;1&gt;|ADA<|ADA&lt;?"))
+}
+
+test "flashes can be filtered by category" {
+  var client = testing.client(Site {}, config())
+  assert(client.get("/flashes").body.eq("[bad][worse]info=fine;<bad><fine><worse>"))
+}
+
+test "secure_filename keeps a name that is safe on disk" {
+  assert(yoke.secure_filename("report.pdf").eq("report.pdf"))
+  assert(yoke.secure_filename("../../etc/passwd").eq("passwd"))
+  assert(yoke.secure_filename("C:\\Users\\me\\My cool file (1).PNG").eq("My_cool_file_1.PNG"))
+  assert(yoke.secure_filename(".htaccess").eq("htaccess"))
+  assert(yoke.secure_filename("a..b").eq("a.b"))
+  assert(yoke.secure_filename("///").is_empty())
+  assert(yoke.secure_filename("nul.txt").eq("_nul.txt"))
+  assert(yoke.secure_filename("é<>").is_empty())
+}
+
+test "an error page shows what the application chose and not what the framework found" {
+  var client = testing.client(Site {}, config())
+  let crashed = client.get("/crash")
+  assert_eq(crashed.status, 500)
+  assert(!crashed.body.contains("bogus"))
+  assert(crashed.body.contains("Internal Server Error"))
+  let down = client.get("/maintenance")
+  assert_eq(down.status, 503)
+  assert(down.body.contains("back at noon"))
+}
+
+test "answers refused early carry the security headers and HTTPS asks for HSTS" {
+  var cfg = config()
+  cfg.trusted_hosts.push("example.org")
+  cfg.secure_cookies = true
+  cfg.trust_proxy = true
+  var client = testing.client(Site {}, move cfg)
+  // the test client asks for localhost
+  let refused = client.get("/who")
+  assert_eq(refused.status, 400)
+  assert(testing.header(refused, "X-Content-Type-Options").eq("nosniff"))
+  var plain = List<(String, String)>.new()
+  plain.push((String.from("X-Forwarded-Host"), String.from("example.org")))
+  let http = client.request_with("GET", "/who", plain, "", "")
+  assert_eq(http.status, 200)
+  assert(testing.header(http, "Strict-Transport-Security").is_empty())
+  var secure = List<(String, String)>.new()
+  secure.push((String.from("X-Forwarded-Host"), String.from("example.org")))
+  secure.push((String.from("X-Forwarded-Proto"), String.from("https")))
+  assert(testing.header(client.request_with("GET", "/who", secure, "", ""), "Strict-Transport-Security").starts_with("max-age="))
+}

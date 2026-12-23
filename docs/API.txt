@@ -48,6 +48,7 @@ yoke: App.fn blueprint_context_processor(mut self, processor: fn(view S, mut Con
 yoke: App.fn blueprint_errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
 yoke: App.fn connect(mut self, name: view String, receiver: fn(view S, view Context, view Event))
 yoke: App.fn context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>))
+yoke: App.fn converter(mut self, name: view String, accepts: fn(view String) -> Bool)
 yoke: App.fn csrf_exempt(mut self, name: view String)
 yoke: App.fn delete(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
 yoke: App.fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
@@ -62,8 +63,11 @@ yoke: App.fn sock(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut 
 yoke: App.fn stream(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>)
 yoke: App.fn teardown_blueprint_request(mut self, hook: fn(view S, view Context, view Response))
 yoke: App.fn teardown_request(mut self, hook: fn(view S, view Context, view Response))
+yoke: App.fn template_filter(mut self, name: view String, filter: fn(view String, view String) -> String)
+yoke: App.fn url_defaults(mut self, hook: fn(view Context, view String, mut List<(String, String)>))
 yoke: App.fn url_value_preprocessor(mut self, hook: fn(view S, mut Context))
 yoke: Application.fn setup(view self, app: mut App<Self>)
+yoke: Config.fn add_global(mut self, name: view String, value: json.Value)
 yoke: Config.fn add_template(mut self, name: view String, source: view String)
 yoke: Config.fn from_env(mut self) -> Result<Bool, String>
 yoke: Config.fn from_environment(mut self, directory: view String) -> Result<String, String>
@@ -99,6 +103,7 @@ yoke: Context.fn scheme(view self) -> String
 yoke: Context.fn send_from_directory(mut self, directory: view String, name: view String, download_name: view String) -> Result<Response, Abort>
 yoke: Context.fn session_clear(mut self)
 yoke: Context.fn session_get(view self, key: view String) -> Option<String>
+yoke: Context.fn session_permanent(mut self, on: Bool)
 yoke: Context.fn session_pop(mut self, key: view String)
 yoke: Context.fn session_set(mut self, key: view String, value: view String)
 yoke: Context.fn set_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort>
@@ -146,6 +151,7 @@ yoke: fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int
 yoke: fn run_at<S: Application>(app: S, cfg: Config, host: view String, port: Int) -> Int
 yoke: fn save_upload(part: view server.Part, directory: view String, max_bytes: Int) -> Result<String, Abort>
 yoke: fn seal_session(values: view Map<String, String>, cfg: view Config) -> String
+yoke: fn secure_filename(name: view String) -> String
 yoke: fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListener, stop: server.Stop) -> Result<Bool, String>
 yoke: fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String>
 yoke: fn status(code: Int, answer: Response) -> Response

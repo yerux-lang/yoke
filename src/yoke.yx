@@ -61,24 +61,54 @@ fn valid_level(level: view String) -> Bool {
   return level.eq("debug") || level.eq("info") || level.eq("warn") || level.eq("error")
 }
 
+// the session key that marks a permanent session
+const PERMANENT: Text = "_permanent"
+
 pub fn escape(s: view String) -> String { return template.escape(s) }
+
+/// `werkzeug.utils.secure_filename`: a name that is safe to keep on disk and to show in a header. It has no path,
+/// no leading dot and only letters, digits, `.`, `-` and `_` (a space becomes `_`, any other character is dropped); "" when
+/// nothing is left. Names that Windows reserves (`CON`, `NUL`, ...) get a `_` in front.
+pub fn secure_filename(name: view String) -> String {
+  // the part after the last slash of either kind
+  var start = 0
+  for i in 0..name.len() {
+    if name.byte(i) == 47 || name.byte(i) == 92 { start = i + 1 }
+  }
+  var out = String.new()
+  for i in start..name.len() {
+    let b = name.byte(i)
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 { out.push_byte(b) } else if (b == 32 || b == 9) && out.len() > 0 && !out.ends_with("_") { out.push_byte(95) }
+  }
+  // no leading dots or underscores, none trailing
+  var from = 0
+  while from < out.len() && (out.byte(from) == 46 || out.byte(from) == 95) { from = from + 1 }
+  var to = out.len()
+  while to > from && (out.byte(to - 1) == 46 || out.byte(to - 1) == 95) { to = to - 1 }
+  var clean = String.from(out.slice(from, to))
+  // `a..b` is only a name, but keep it free of runs of dots
+  clean = clean.replace("..", ".")
+  let stem = String.from(clean.slice(0, if clean.find(".") >= 0 { clean.find(".") } else { clean.len() })).to_upper()
+  if stem.eq("CON") || stem.eq("PRN") || stem.eq("AUX") || stem.eq("NUL") || stem.eq("COM1") || stem.eq("LPT1") { return "_{clean}" }
+  return move clean
+}
 
 /// Save a binary upload in a private, existing directory under a generated name.
 pub fn save_upload(part: view server.Part, directory: view String, max_bytes: Int) -> Result<String, Abort> {
   if part.data.len() > max_bytes { return Err(abort_with(413, "attachment exceeds its size limit")) }
-  let name = crypto.random_hex(16).map_err(|_| abort_with(503, "could not allocate attachment name"))?
+  let name = crypto.random_hex(16).map_err(|_| fault(503, "could not allocate attachment name"))?
   let destination = path.join(directory, name)
   var options = fs.options()
   options.read = false
   options.write = true
   options.create_new = true
   options.mode = 384
-  var file = fs.open_with(destination, options).map_err(|_| abort_with(503, "could not create attachment"))?
+  var file = fs.open_with(destination, options).map_err(|_| fault(503, "could not create attachment"))?
   let written = file.write_str(part.data)
   let closed = fs.close(move file)
   if written.is_err() || closed.is_err() {
     let _ = fs.remove_file(destination)
-    return Err(abort_with(503, "could not write attachment"))
+    return Err(fault(503, "could not write attachment"))
   }
   return Ok(move name)
 }
@@ -146,21 +176,27 @@ pub fn make_response(body: view String, code: Int, content_type: Text) -> Respon
 }
 
 /// What a view returns instead of an answer: an HTTP error, or a redirect from a helper (`?` carries it out).
-pub struct Abort { status: Int, message: String, location: String, body: String }
+/// A way out of a request with a status. `message` goes into the page; `detail` is only for the log.
+pub struct Abort { status: Int, message: String, location: String, body: String, detail: String }
 
-pub fn abort(code: Int) -> Abort { return Abort { status: code, message: String.new(), location: String.new(), body: String.new() } }
+pub fn abort(code: Int) -> Abort { return Abort { status: code, message: String.new(), location: String.new(), body: String.new(), detail: String.new() } }
 
 pub fn abort_with(code: Int, message: view String) -> Abort {
-  return Abort { status: code, message: String.from(message), location: String.new(), body: String.new() }
+  return Abort { status: code, message: String.from(message), location: String.new(), body: String.new(), detail: String.new() }
 }
 
 pub fn redirect_instead(location: view String) -> Abort {
-  return Abort { status: 302, message: String.new(), location: String.from(location), body: String.new() }
+  return Abort { status: 302, message: String.new(), location: String.from(location), body: String.new(), detail: String.new() }
 }
 
 /// Stop with a JSON answer, as Flask's `abort(jsonify(..), code)`. Error handlers are not asked.
+// an error of the framework or its host: the visitor sees the reason of the status and the log has the detail
+fn fault(code: Int, detail: view String) -> Abort {
+  return Abort { status: code, message: String.new(), location: String.new(), body: String.new(), detail: String.from(detail) }
+}
+
 pub fn abort_json(code: Int, value: view json.Value) -> Abort {
-  return Abort { status: code, message: String.new(), location: String.new(), body: json.to_string(value) }
+  return Abort { status: code, message: String.new(), location: String.new(), body: json.to_string(value), detail: String.new() }
 }
 
 fn error_page(a: view Abort) -> Response {
@@ -317,6 +353,11 @@ impl Config {
     return Ok(move name)
   }
 
+  /// `app.jinja_env.globals`: a name that every template sees, unless the page's data has one of the same name.
+  fn add_global(mut self, name: view String, value: json.Value) {
+    self.templates.add_global(name, move value)
+  }
+
   /// A template given as text.
   fn add_template(mut self, name: view String, source: view String) {
     self.templates.add(name, source)
@@ -375,6 +416,11 @@ pub struct App<S> {
   teardown_scopes: List<String>,
   error_scopes: List<String>,
   preprocessors: List<fn(view S, mut Context)>,
+  /// converters of your own: their names and the checks of a value
+  converter_names: List<String>,
+  converter_checks: List<fn(view String) -> Bool>,
+  url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>,
+  filters: template.FilterSet,
   /// the route id of each streaming view, and its pattern
   stream_ids: List<Int>,
   stream_patterns: List<String>,
@@ -444,6 +490,10 @@ fn new_app<S>() -> App<S> {
     teardown_scopes: List<String>.new(),
     error_scopes: List<String>.new(),
     preprocessors: List<fn(view S, mut Context)>.new(),
+    converter_names: List<String>.new(),
+    converter_checks: List<fn(view String) -> Bool>.new(),
+    url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>.new(),
+    filters: template.filter_set(),
     stream_ids: List<Int>.new(),
     stream_patterns: List<String>.new(),
     stream_views: List<fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>>.new(),
@@ -528,7 +578,7 @@ impl < S > App<S> {
     let id = self.views.len()
     let wanted = String.from(methods).split(",")
     for i in 0..wanted.len() { self.router.add_owned(wanted.at(i).trim(), pattern, id) }
-    self.links.push(template.Link { endpoint: named.clone(), rule: move full })
+    self.links.push(template.Link { endpoint: named.clone(), rule: move full, defaults: List<(String, String)>.new() })
     self.endpoints.push(move named)
     self.converters.push(move converters)
     self.methods.push(String.from(methods))
@@ -601,6 +651,26 @@ impl < S > App<S> {
   /// Runs first, with the `<name>`s of the rule at hand: to read one into `g` or take it out of `view_args`.
   fn url_value_preprocessor(mut self, hook: fn(view S, mut Context)) {
     self.preprocessors.push(move hook)
+  }
+
+  /// A converter of your own, as Flask's `url_map.converters`: a rule can say `<slug:name>` and a URL whose
+  /// value `accepts` says no is a 404.
+  fn converter(mut self, name: view String, accepts: fn(view String) -> Bool) {
+    self.converter_names.push(name.clone())
+    self.converter_checks.push(move accepts)
+  }
+
+  /// `app.template_filter`: `{{ title|shout('!') }}` calls `filter(text, argument)`, "" when the template gives
+  /// no argument. The answer is escaped like any value; end the expression with `|safe` only for markup you made.
+  fn template_filter(mut self, name: view String, filter: fn(view String, view String) -> String) {
+    self.filters.add(name, move filter)
+  }
+
+  /// `app.url_defaults`: runs when a URL is made with `url_for`. The hook is given the endpoint and a list to
+  /// which it pushes the `(name, value)` of parameters that the caller left out, such as the language of the page
+  /// from `g`. Only the parameters a rule names are used, and one the caller gave is not replaced.
+  fn url_defaults(mut self, hook: fn(view Context, view String, mut List<(String, String)>)) {
+    self.url_hooks.push(move hook)
   }
 
   /// A class-based view for `methods` such as "GET,PUT,DELETE".
@@ -731,6 +801,8 @@ pub struct Context {
   csrf_enabled: Bool,
   links: List<template.Link>,
   templates: Shared<template.Templates>,
+  /// the filters of the application's templates; a function is moved from the application, never copied
+  filters: template.FilterSet,
   secret: String,
   secure_cookies: Bool,
   /// Set-Cookie lines to add to the answer
@@ -747,6 +819,7 @@ pub struct Context {
   deferred: List<fn(mut Response)>,
   settings: List<(String, String)>,
   trust_proxy: Bool,
+  url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>,
 }
 
 fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -838,7 +911,7 @@ impl Context {
   /// semicolons or backslashes; the visitor can read and change it (see `set_signed_cookie`).
   fn set_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort> {
     if !cookie_token(name, false) || !cookie_token(value, true) || name.len() + value.len() > 4000 {
-      return Err(abort_with(500, "the cookie {name} has a character or a length that a cookie cannot carry"))
+      return Err(fault(500, "the cookie {name} has a character or a length that a cookie cannot carry"))
     }
     var age = String.new()
     if max_age_s > 0 { age = "; Max-Age={max_age_s}" }
@@ -950,7 +1023,7 @@ impl Context {
   fn send_from_directory(mut self, directory: view String, name: view String, download_name: view String) -> Result<Response, Abort> {
     for i in 0..download_name.len() {
       let b = download_name.byte(i)
-      if b < 32 || b >= 127 || b == 34 || b == 92 { return Err(abort_with(500, "the download name cannot go in a header")) }
+      if b < 32 || b >= 127 || b == 34 || b == 92 { return Err(fault(500, "the download name cannot go in a header")) }
     }
     self.file = Some((String.from(directory), String.from(name), String.from(download_name)))
     return Ok(server.empty(200))
@@ -989,6 +1062,12 @@ impl Context {
     if self.session.remove(key) { self.session_changed = true }
   }
 
+  /// `session.permanent`: with `true` the cookie lasts `session_lifetime_s` from the last request (it is renewed
+  /// by each one); otherwise it is dropped when the browser closes. Clearing the session ends it.
+  fn session_permanent(mut self, on: Bool) {
+    if on { self.session_set(PERMANENT, "1") } else { self.session_pop(PERMANENT) }
+  }
+
   fn session_clear(mut self) {
     if self.session.len() > 0 { self.session_changed = true }
     self.session.clear()
@@ -1003,7 +1082,7 @@ impl Context {
     }
     match crypto.random_hex(32) {
       Ok(value) => { self.session_set("_csrf", value); return Ok(move value) }
-      Err(_) => { return Err(abort_with(503, "could not create form token")) }
+      Err(_) => { return Err(fault(503, "could not create form token")) }
     }
   }
 
@@ -1066,6 +1145,13 @@ impl Context {
     return self.url_params(endpoint, params)
   }
 
+  // what the `url_defaults` hooks give for an endpoint
+  fn url_defaults_of(view self, endpoint: view String) -> List<(String, String)> {
+    var found = List<(String, String)>.new()
+    for i in 0..self.url_hooks.len() { self.url_hooks.at(i)(self, endpoint, found) }
+    return move found
+  }
+
   fn url_params(view self, endpoint: view String, params: view List < (String, String) >) -> Result<String, Abort> {
     // ".name" is an endpoint of the current blueprint
     var wanted = endpoint.clone()
@@ -1073,9 +1159,9 @@ impl Context {
       let own = scope_of(self.endpoint)
       if own.is_empty() { wanted = wanted.slice(1, wanted.len()) } else { wanted = "{own}{wanted}" }
     }
-    match template.url(self.links, wanted, params) {
+    match template.url_with(self.links, wanted, params, self.url_defaults_of(wanted)) {
       Ok(made) => { return Ok(move made) }
-      Err(problem) => { return Err(abort_with(500, problem)) }
+      Err(problem) => { return Err(fault(500, problem)) }
     }
   }
 
@@ -1137,20 +1223,26 @@ impl Context {
     members.push(json.member("flashes", json.Value.Arr(move flashes)))
     self.session_pop(String.from(FLASHES))
     let value = json.object(move members)
+    var links = List<template.Link>.new()
+    for i in 0..self.links.len() {
+      let own = self.links.at(i)
+      links.push(template.Link { endpoint: own.endpoint.clone(), rule: own.rule.clone(), defaults: self.url_defaults_of(own.endpoint) })
+    }
+    let pages = self.templates.clone()
     var result = String.new()
     var problem = String.new()
     if source.is_empty() {
-      match template.render(self.templates.get(), name, move value, self.links) {
+      match template.render_with(pages.get(), self.filters, name, move value, links) {
         Ok(page) => { result = move page }
         Err(found) => { problem = move found }
       }
     } else {
-      match template.render_source(self.templates.get(), source, move value, self.links) {
+      match template.render_source_with(pages.get(), self.filters, source, move value, links) {
         Ok(page) => { result = move page }
         Err(found) => { problem = move found }
       }
     }
-    if !problem.is_empty() { return Err(abort_with(500, "template {name}: {problem}")) }
+    if !problem.is_empty() { return Err(fault(500, "template {name}: {problem}")) }
     self.emit(String.from(TEMPLATE_RENDERED), name)
     return Ok(html(result))
   }
@@ -1296,10 +1388,13 @@ fn write_session(answer: mut Response, cfg: view Config, values: view Map<String
   payload.put("v", json.object(move members))
   payload.put_int("x", now_s() + cfg.session_lifetime_s)
   if !server.set_signed_session_cookie(answer, cfg.session_cookie, base64.encode(payload.to_json()), cfg.secret_key) { return false }
-  if cfg.secure_cookies {
+  let permanent = values.find(PERMANENT) >= 0
+  if cfg.secure_cookies || permanent {
     let set = answer.headers.pop()
     var line = set.1.clone()
-    line.push_str("; Secure")
+    // a permanent session outlives the browser: the cookie says for how long
+    if permanent { line.push_str("; Max-Age={cfg.session_lifetime_s}") }
+    if cfg.secure_cookies { line.push_str("; Secure") }
     answer.headers.push((set.0.clone(), move line))
   }
   return true
@@ -1325,6 +1420,7 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
   if cfg.session_cookie.len() > 256 || !cookie_token(cfg.session_cookie, false) { return Err("invalid session cookie name") }
   var templates = template.templates()
   for i in 0..cfg.templates.names.len() { templates.add(cfg.templates.names.at(i), cfg.templates.sources.at(i)) }
+  for i in 0..cfg.templates.global_names.len() { templates.add_global(cfg.templates.global_names.at(i), cfg.templates.global_values.at(i).clone()) }
   if !cfg.template_folder.is_empty() { load_folder(templates, cfg.template_folder, "")? }
   var built = new_app<S>()
   app.setup(built)
@@ -1383,6 +1479,7 @@ impl < S: Application > Server<S> {
       csrf_enabled: self.cfg.csrf,
       links: move links,
       templates: self.templates.clone(),
+      filters: template.filter_set(),
       secret: self.cfg.secret_key.clone(),
       secure_cookies: self.cfg.secure_cookies,
       cookies: List<String>.new(),
@@ -1395,6 +1492,7 @@ impl < S: Application > Server<S> {
       deferred: List<fn(mut Response)>.new(),
       settings: self.cfg.values.clone(),
       trust_proxy: self.cfg.trust_proxy,
+      url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>.new(),
     })
   }
 
@@ -1406,7 +1504,7 @@ impl < S: Application > Server<S> {
       return error_page(a)
     }
     c.emit(String.from(REQUEST_FAILED), "{a.status}")
-    if a.status >= 500 { c.error("{a.status} {a.message}") }
+    if a.status >= 500 { c.error("{a.status} {a.message}{a.detail}") }
     let found = applying(app.error_scopes, c.endpoint)
     var chosen = -1
     // deeper blueprints first, and within one the handler of the status before the catch-all
@@ -1472,15 +1570,18 @@ impl < S: Application > Server<S> {
     var app = new_app<S>()
     self.app.setup(app)
     if !self.cfg.static_folder.is_empty() {
-      app.links.push(template.Link { endpoint: String.from("static"), rule: String.from("/static/<path:filename>") })
+      app.links.push(template.Link { endpoint: String.from("static"), rule: String.from("/static/<path:filename>"), defaults: List<(String, String)>.new() })
     }
     return move app
   }
 
-  fn begin(view self, app: view App<S>, req: view server.Request) -> Result<Context, Abort> {
+  fn begin(view self, app: mut App<S>, req: view server.Request) -> Result<Context, Abort> {
     var links = List<template.Link>.new()
-    for i in 0..app.links.len() { links.push(template.Link { endpoint: app.links.at(i).endpoint.clone(), rule: app.links.at(i).rule.clone() }) }
+    for i in 0..app.links.len() { links.push(template.Link { endpoint: app.links.at(i).endpoint.clone(), rule: app.links.at(i).rule.clone(), defaults: List<(String, String)>.new() }) }
     var c = self.context(req, move links)?
+    // the application is made for this request alone: its hooks pass to the context
+    while !app.url_hooks.is_empty() { c.url_hooks.push(app.url_hooks.pop()) }
+    while !app.filters.names.is_empty() { c.filters.add(app.filters.names.pop(), app.filters.run.pop()) }
     c.sinks = !app.log_sinks.is_empty()
     let begin = Event { name: String.from(REQUEST_STARTED), detail: String.new() }
     for i in 0..app.receivers.len() {
@@ -1497,6 +1598,11 @@ impl < S: Application > Server<S> {
       for k in 0..app.converters.at(id).len() {
         let wanted = app.converters.at(id).at(k)
         if wanted.0.eq(params.at(i).0) && !converts(wanted.1, params.at(i).1) { typed = false }
+        if wanted.0.eq(params.at(i).0) {
+          for j in 0..app.converter_names.len() {
+            if app.converter_names.at(j).eq(wanted.1) && !app.converter_checks.at(j)(params.at(i).1) { typed = false }
+          }
+        }
       }
       c.view_args.push((params.at(i).0.clone(), params.at(i).1.clone()))
     }
@@ -1533,9 +1639,11 @@ fn has_header(answer: view Response, name: view String) -> Bool {
   return false
 }
 
-// defaults against content sniffing, framing and referrer leaks; an answer's own value is kept
-fn add_security_headers(cfg: view Config, answer: mut Response) {
+// defaults against content sniffing, framing and referrer leaks (and HSTS over HTTPS); an answer's own value is kept
+fn add_security_headers(cfg: view Config, answer: mut Response, https: Bool) {
   if !cfg.security_headers { return }
+  // a site that asked for Secure cookies and was reached over HTTPS is told to stay on it
+  if https && !has_header(answer, "strict-transport-security") { server.add_header(answer, "Strict-Transport-Security", "max-age=31536000") }
   if !has_header(answer, "x-content-type-options") { server.add_header(answer, "X-Content-Type-Options", "nosniff") }
   if !has_header(answer, "x-frame-options") { server.add_header(answer, "X-Frame-Options", "SAMEORIGIN") }
   if !has_header(answer, "referrer-policy") { server.add_header(answer, "Referrer-Policy", "same-origin") }
@@ -1568,14 +1676,22 @@ impl < S: Application > server.Handler for Server<S> {
   fn handle(view self, req: view server.Request) -> Response {
     if !self.cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
       var file = server.static_file(req, self.cfg.static_folder, req.path.slice(8, req.path.len()))
-      add_security_headers(self.cfg, file)
+      add_security_headers(self.cfg, file, false)
       return move file
     }
-    if !trusted(self.cfg, req) { return server.text(400, "unknown host") }
-    let app = self.build()
+    if !trusted(self.cfg, req) {
+      var refusal = server.text(400, "unknown host")
+      add_security_headers(self.cfg, refusal, false)
+      return move refusal
+    }
+    var app = self.build()
     var c = match self.begin(app, req) {
       Ok(found) => { move found }
-      Err(problem) => { return error_page(problem) }
+      Err(problem) => {
+        var refusal = error_page(problem)
+        add_security_headers(self.cfg, refusal, false)
+        return move refusal
+      }
     }
     let started = time.monotonic_ns()
     var answer = server.empty(200)
@@ -1624,13 +1740,14 @@ impl < S: Application > server.Handler for Server<S> {
     if self.cfg.csrf || c.session_changed || c.session.len() > 0 || c.cookies.len() > 0 {
       server.add_header(answer, "Cache-Control", "no-store")
     }
-    if c.session_changed {
+    if c.session_changed || c.session.find(PERMANENT) >= 0 {
       if !write_session(answer, self.cfg, c.session) {
-        return error_page(abort_with(500, "the session does not fit in a cookie"))
+        c.error("the session does not fit in a cookie")
+        return error_page(fault(500, "the session does not fit in a cookie"))
       }
     }
     for i in 0..c.cookies.len() { server.add_header(answer, "Set-Cookie", c.cookies.at(i)) }
-    add_security_headers(self.cfg, answer)
+    add_security_headers(self.cfg, answer, self.cfg.secure_cookies && c.scheme().eq("https"))
     self.finish(app, c, answer, started)
     return move answer
   }
@@ -1645,7 +1762,7 @@ impl < S: Application > server.Handler for Server<S> {
   }
 
   fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
-    let app = self.build()
+    var app = self.build()
     var c = match self.begin(app, req) {
       Ok(found) => { move found }
       Err(problem) => { socket.close(1008, "bad request"); return }
@@ -1695,7 +1812,7 @@ impl < S: Application > server.Handler for Server<S> {
   }
 
   fn stream(view self, req: view server.Request, out: mut server.Stream) {
-    let app = self.build()
+    var app = self.build()
     var c = match self.begin(app, req) {
       Ok(found) => { move found }
       Err(problem) => { send_whole(out, error_page(problem)); return }

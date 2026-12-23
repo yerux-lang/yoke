@@ -125,7 +125,7 @@ test "seeded template fragments return a bounded UTF-8 result or an error" {
 
 test "URL helpers report malformed parameter declarations" {
   var links = List<template.Link>.new()
-  links.push(template.Link { endpoint: String.from("bad"), rule: String.from("/<") })
+  links.push(template.Link { endpoint: String.from("bad"), rule: String.from("/<"), defaults: List<(String, String)>.new() })
   let args = List<(String, String)>.new()
   assert(template.url(links, "bad", args).is_err())
 }
@@ -169,7 +169,27 @@ test "url_for can end in an anchor" {
   var all = template.templates()
   all.add("page", "{{{{ url_for('post', id=3, _anchor='c 2') }}}} {{{{ url_for('post', id=3, page=2, _anchor='top') }}}}")
   var links = List<template.Link>.new()
-  links.push(template.Link { endpoint: String.from("post"), rule: String.from("/p/<int:id>") })
+  links.push(template.Link { endpoint: String.from("post"), rule: String.from("/p/<int:id>"), defaults: List<(String, String)>.new() })
   let made = template.render(all, "page", json.parse("{{}}").unwrap(), links).unwrap()
   assert(made.eq("/p/3#c%202 /p/3?page=2#top"))
 }
+
+fn render_text(source: view String) -> Result<String, String> {
+  var all = template.templates()
+  all.add("page", source)
+  return template.render(all, "page", json.parse("{{\"who\":\"Ada\",\"items\":[\"a\",\"b\"]}}").unwrap(), List<template.Link>.new())
+}
+
+test "call blocks hand their body to the macro" {
+  let box = "{{% macro box(title) %}}<div>{{{{ title }}}}: {{{{ caller() }}}}</div>{{% endmacro %}}"
+  assert(render_text("{0}{{% call box('T') %}}hi {{{{ who }}}}{{% endcall %}}".replace("{0}", box)).unwrap().eq("<div>T: hi Ada</div>"))
+  // the body sees what is in reach where it stands, not the macro's parameters; calls nest and loops work
+  let nested = "{0}{{% set title = 'outer' %}}{{% call box('in') %}}{{{{ title }}}} {{% call box('deep') %}}[{{{{ who }}}}]{{% endcall %}}{{% endcall %}}".replace("{0}", box)
+  assert(render_text(nested).unwrap().eq("<div>in: outer <div>deep: [Ada]</div></div>"))
+  let looped = "{0}{{% for x in items %}}{{% call box(x) %}}{{{{ x }}}}{{% endcall %}}{{% endfor %}}".replace("{0}", box)
+  assert(render_text(looped).unwrap().eq("<div>a: a</div><div>b: b</div>"))
+  assert(render_text("{{{{ caller() }}}}").is_err())
+  assert(render_text("{{% call nothing() %}}x{{% endcall %}}").is_err())
+  assert(render_text("{{% call box('t') %}}x").is_err())
+}
+

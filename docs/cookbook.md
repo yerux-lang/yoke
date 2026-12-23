@@ -57,7 +57,40 @@ let name = yoke.save_upload(c.files.at(0), self.uploads, 65536)?      // a rando
 return c.send_from_directory(self.uploads, c.view_arg("name"), "file.txt")
 ```
 
-Keep the directory outside the static folder.
+Keep the directory outside the static folder. To keep the visitor's own file name, show or store it through
+`yoke.secure_filename(part.filename)`: it drops directories, a leading dot and any character outside letters,
+digits, `.`, `-` and `_`.
+
+## Permanent sessions
+
+```yerux
+c.session_set("user", "ada")
+c.session_permanent(true)   // the cookie lasts cfg.session_lifetime_s and is renewed by each request
+```
+
+Without it the cookie is dropped when the browser closes. `session_clear` ends either kind.
+
+## Converters, URL defaults, filters and globals
+
+```yerux
+app.converter("slug", is_slug)       // fn is_slug(value: view String) -> Bool
+app.get("/tag/<slug:name>", "tag", tag)
+app.url_defaults(language)           // fn language(c: view yoke.Context, endpoint: view String, found: mut List<(String, String)>)
+
+app.template_filter("shout", shout) // {{ name|shout('!') }}; fn shout(text: view String, argument: view String) -> String
+cfg.add_global("site", json.Value.Str(String.from("My site")))
+```
+
+A hook of `url_defaults` pushes the parameters that callers leave out, such as the language kept in `g`; only
+those a rule names are used, and a value given to `url_for` wins. A filter's answer is escaped; add `|safe` only
+for markup you made yourself.
+
+## Macros that take a body
+
+```
+{% macro card(title) %}<section><h2>{{ title }}</h2>{{ caller() }}</section>{% endmacro %}
+{% call card('News') %}<p>{{ text }}</p>{% endcall %}
+```
 
 ## Server-sent events
 

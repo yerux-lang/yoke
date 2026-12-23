@@ -4,3 +4,4 @@
 : Client\.fn keep\(
 : Context\.fn pending\(
 : Context\.fn render_page\(
+: Context\.fn url_defaults_of\(

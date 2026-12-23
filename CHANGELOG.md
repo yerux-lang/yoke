@@ -9,6 +9,12 @@ Needs Yerux 3.2.7 or newer.
 - Templates: whole-number arithmetic, the filters `replace`, `truncate`, `urlencode`, `striptags`, `int`, `abs`,
   `string`, `sort`, `sum`, `min`, `max` and `tojson`, and `_anchor` in `url_for`.
 - `c.render_string`, as `render_template_string`.
+- `app.converter` (converters of your own), `app.url_defaults`, `c.session_permanent`, `app.template_filter`,
+  `cfg.add_global`, `{% call %}` blocks with `caller()`, `get_flashed_messages(with_categories=, category_filter=)`
+  and `yoke.secure_filename`.
+- Security: the page of a 5xx error made by the framework no longer repeats its detail (it goes to the log);
+  the answers to untrusted hosts and bad requests carry the security headers; `Strict-Transport-Security` when
+  `secure_cookies` is on and the request came over HTTPS (through a trusted proxy).
 - Test client: `head`, `options`, `post_multipart` and `testing.json_body`.
 
 ## 1.0.0

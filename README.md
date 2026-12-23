@@ -63,6 +63,12 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 | Flask-Sock `@sock.route` | `app.sock("/ws/<room>", "name", view)`; `yoke.rooms` to reach other connections |
 | Flask-Migrate `flask db ..` | `yoke_sql.manage` in a `cli` command |
 | `teardown_request` | `app.teardown_request(fn)` |
+| `url_map.converters` | `app.converter("slug", accepts)`; a rule says `<slug:name>` and a value that `accepts` refuses is a 404 |
+| `url_defaults` | `app.url_defaults(hook)`; the hook pushes `(name, value)` for the parameters of `endpoint` that callers leave out |
+| `session.permanent = True` | `c.session_permanent(true)`; the cookie then lives `session_lifetime_s` and each request renews it |
+| `@app.template_filter()` | `app.template_filter("shout", f)`, with `f(text, argument) -> String`; its answer is escaped |
+| `app.jinja_env.globals` | `cfg.add_global("site", json_value)` |
+| `secure_filename` | `yoke.secure_filename(name)` |
 | `csrf.exempt` | `app.csrf_exempt("api")` |
 | `flask run`, `flask routes`, `@app.cli.command` | `cli.dispatch(app, cfg, commands, args)` from `yoke.cli` |
 | per-environment config | `cfg.from_environment(".")` |
@@ -74,6 +80,8 @@ is in bytes, session lifetime in seconds, and both must be positive.
 
 `yoke.save_upload(part, directory, max_bytes)` writes raw multipart file bytes to a new private file
 in an existing directory and returns the generated name. Choose a directory outside any static root.
+`yoke.secure_filename(part.filename)` gives a name that is safe to show or to build a path from (no directories,
+no leading dot, letters, digits and `._-`); `save_upload` never uses the client's name.
 
 ## Templates
 
@@ -85,10 +93,12 @@ Expressions have `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not`, `and`, `or`. Fil
 `sort`, `sum`, `min`, `max`, `tojson` (safe inside a `<script>`: write `{{ v|tojson|safe }}`), `safe` and `e`. Every value is escaped unless the expression ends in
 `|safe`. Macros take positional and named arguments with defaults, and come from the same template,
 `{% import 'ui.html' as ui %}` or `{% from 'ui.html' import field %}`; they see the page data and their
-parameters. A call stands alone in `{{ }}`. Blocks nest and can be
+parameters. A call stands alone in `{{ }}`. `{% call box('Title') %} body {% endcall %}` gives the body to the
+macro `box`, which writes it with `{{ caller() }}`; the body sees the names around the `call`, not the macro's.
+`get_flashed_messages(with_categories=true, category_filter=['error'])` filters the flashed messages. Blocks nest and can be
 overridden one by one. An included template is a page of its own, with its own `extends` and blocks, and sees
 the data, loop variables and macros of the template that includes it. `url_for('post', id=3, _anchor='comments')` ends the URL in a fragment. Whole-number arithmetic works with spaces around
-the sign: `{{ loop.index + 1 }}`, `{{ n * 2 }}`, `//` and `%` (and `+` joins texts). A subset of Jinja: no `call` blocks.
+the sign: `{{ loop.index + 1 }}`, `{{ n * 2 }}`, `//` and `%` (and `+` joins texts). A subset of Jinja.
 
 ## Five-minute tour
 
@@ -235,11 +245,11 @@ factory different things. See the [tutorial](docs/tutorial/01-factory.md).
 
 | Area | Covered | Pending |
 |---|---|---|
-| Routing | verbs, `int`/`float`/`uuid`/`path` converters, nested blueprints, `url_value_preprocessor`, `OPTIONS`, external URLs | strict slashes (a final slash is optional), subdomain rules, custom converters, `url_defaults`, `_anchor` |
+| Routing | verbs, `int`/`float`/`uuid`/`path` converters and converters of your own, nested blueprints, `url_value_preprocessor`, `url_defaults`, `OPTIONS`, external URLs, `_anchor` | strict slashes (a final slash is optional), subdomain rules |
 | Views | functions, view classes, error handlers (by status and catch-all, also per blueprint), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
 | Request and response | args, form, files, JSON, headers, cookies, downloads, host, trusted hosts, proxy headers | remote address (not given by the standard server) |
-| Templates | inheritance, include, macros, filters, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors | `call` blocks, custom filters and globals |
-| Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
+| Templates | inheritance, include, macros, `call` blocks, filters (and your own), globals, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category | |
+| Sessions and flashing | signed cookie session, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface |
 | Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |
 | Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, reloader, debugger (Yerux is compiled) |
 | Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database with `db` commands, cache, mail, translations | a registry of extensions, installing one from this repository by git |

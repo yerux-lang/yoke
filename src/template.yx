@@ -5,6 +5,7 @@
 //   {% for post in posts %} .. {{ loop.index }} {% if not loop.last %} .. {% endif %} .. {% endfor %}
 //   {% extends 'base.html' %}   {% block content %} .. {{ super() }} .. {% endblock %}   {% include 'nav.html' %}
 //   {% macro field(name, kind='text') %} .. {% endmacro %}   {{ field('title') }}
+//   {% call box('Title') %} body {% endcall %}   with `{{ caller() }}` in the macro `box`
 //   {% import 'forms.html' as forms %} {{ forms.field('a') }}   {% from 'forms.html' import field, other %}
 //   {% set total = items|length %}   {% for x in xs %} .. {% else %} nothing {% endfor %}   {# comment #}
 //   comparisons: == != < <= > >= and `x in list`
@@ -14,20 +15,58 @@
 import std.json
 import std.text
 
-/// A named URL pattern, as the application registered it: what `url_for` fills in.
-pub struct Link { endpoint: String, rule: String }
+/// A named URL pattern, as the application registered it: what `url_for` fills in. `defaults` are the values
+/// that `url_defaults` hooks gave for it; a parameter the call does not give is taken from them.
+pub struct Link { endpoint: String, rule: String, defaults: List<(String, String)> }
 
 /// The templates of an application, by name.
-pub struct Templates { names: List<String>, sources: List<String> }
+pub struct Templates {
+  names: List<String>,
+  sources: List<String>,
+  /// names every template sees, as Flask's `jinja_env.globals`
+  global_names: List<String>,
+  global_values: List<json.Value>,
+}
+
+/// Filters of your own: `{{ name|shout('!') }}` calls `shout(text, argument)` with "" for a missing argument.
+/// What a filter returns is escaped like any other value, unless the template ends with `|safe`.
+pub struct FilterSet { names: List<String>, run: List<fn(view String, view String) -> String> }
+
+pub fn filter_set() -> FilterSet {
+  return FilterSet { names: List<String>.new(), run: List<fn(view String, view String) -> String>.new() }
+}
+
+impl FilterSet {
+  fn add(mut self, name: view String, filter: fn(view String, view String) -> String) {
+    self.names.push(String.from(name))
+    self.run.push(move filter)
+  }
+
+  // the filter of that name, or -1; while a page is written the set is in reverse, so the latest one wins
+  fn find(view self, name: view String) -> Int {
+    for k in 0..self.names.len() {
+      if self.names.at(k).eq(name) { return k }
+    }
+    return -1
+  }
+}
 
 pub fn templates() -> Templates {
-  return Templates { names: List<String>.new(), sources: List<String>.new() }
+  return Templates {
+    names: List<String>.new(), sources: List<String>.new(),
+    global_names: List<String>.new(), global_values: List<json.Value>.new(),
+  }
 }
 
 impl Templates {
   fn add(mut self, name: view String, source: view String) {
     self.names.push(String.from(name))
     self.sources.push(String.from(source))
+  }
+
+  fn add_global(mut self, name: view String, value: json.Value) {
+    self.global_names.push(String.from(name))
+    self.global_values.push(move value)
   }
 
   fn find(view self, name: view String) -> Int {
@@ -66,8 +105,19 @@ pub fn quote(s: view String) -> String {
   return move out
 }
 
+// each segment of a path quoted, the slashes kept
+fn quote_path(value: view String) -> String {
+  var out = String.new()
+  let pieces = value.split("/")
+  for p in 0..pieces.len() {
+    if p > 0 { out.push_str("/") }
+    out.push_str(quote(pieces.at(p)))
+  }
+  return move out
+}
+
 // `/blog/<int:id>/update` with id=3 is `/blog/3/update`; parameters the rule does not name go to the query
-fn fill(rule: view String, params: view List < (String, String) >) -> Result<String, String> {
+fn fill(rule: view String, params: view List < (String, String) >, defaults: view List<(String, String)>) -> Result<String, String> {
   var used = List<Bool>.new()
   for i in 0..params.len() { used.push(false) }
   var out = String.new()
@@ -91,17 +141,23 @@ fn fill(rule: view String, params: view List < (String, String) >) -> Result<Str
     for k in 0..params.len() {
       if params.at(k).0.eq(name) {
         if rest {
-          let pieces = params.at(k).1.split("/")
-          for p in 0..pieces.len() {
-            if p > 0 { out.push_str("/") }
-            out.push_str(quote(pieces.at(p)))
-          }
+          out.push_str(quote_path(params.at(k).1))
         } else {
           out.push_str(quote(params.at(k).1))
         }
         used.set(k, true)
         found = true
         break
+      }
+    }
+    if !found {
+      // a default is used only by a rule that names it, and never goes to the query
+      for k in 0..defaults.len() {
+        if defaults.at(k).0.eq(name) {
+          out.push_str(if rest { quote_path(defaults.at(k).1) } else { quote(defaults.at(k).1) })
+          found = true
+          break
+        }
       }
     }
     if !found { return Err("url_for: the rule {rule} needs `{name}`") }
@@ -122,14 +178,22 @@ fn fill(rule: view String, params: view List < (String, String) >) -> Result<Str
 /// The URL of `endpoint` with `params` filled in.
 pub fn url(links: view List<Link>, endpoint: view String, params: view List < (String, String) >) -> Result<String, String> {
   for i in 0..links.len() {
-    if links.at(i).endpoint.eq(endpoint) { return fill(links.at(i).rule, params) }
+    if links.at(i).endpoint.eq(endpoint) { return fill(links.at(i).rule, params, links.at(i).defaults) }
+  }
+  return Err("url_for: no route is called '{endpoint}'")
+}
+
+/// `url` with `defaults` for the parameters that `params` leaves out.
+pub fn url_with(links: view List<Link>, endpoint: view String, params: view List < (String, String) >, defaults: view List<(String, String)>) -> Result<String, String> {
+  for i in 0..links.len() {
+    if links.at(i).endpoint.eq(endpoint) { return fill(links.at(i).rule, params, defaults) }
   }
   return Err("url_for: no route is called '{endpoint}'")
 }
 
 // ───────────────────────── parsing ─────────────────────────
 
-// kinds: 0 text, 1 variable, 2 if, 3 for, 4 block, 5 include, 6 extends, 7 set, 8 macro, 9 import, 10 from
+// kinds: 0 text, 1 variable, 2 if, 3 for, 4 block, 5 include, 6 extends, 7 set, 8 macro, 9 import, 10 from, 11 call
 struct Node { kind: Int, text: String, name: String, body: List<Node>, orelse: List<Node> }
 
 fn leaf(kind: Int, text: view String) -> Node {
@@ -197,6 +261,14 @@ fn parse(all: view List<Piece>, at: mut Int, depth: Int) -> Result<List<Node>, S
     if word.starts_with("end") || word.eq("else") || word.eq("elif") { return Ok(move out) }
     at = at + 1
     if word.eq("extends") { out.push(leaf(6, unquote(rest))) continue }
+    if word.eq("call") {
+      // `{% call macro(args) %} body {% endcall %}`: the macro shows the body where it writes `caller()`
+      var node = leaf(11, rest)
+      node.body = parse(all, at, depth + 1)?
+      expect(all, at, "endcall")?
+      out.push(move node)
+      continue
+    }
     if word.eq("include") { out.push(leaf(5, unquote(rest))) continue }
     if word.eq("macro") {
       let open = rest.find("(")
@@ -309,7 +381,12 @@ fn parse_source(source: view String) -> Result<List<Node>, String> {
 
 // `block` and `level` say which definition of a block is being written, for super()
 // `space` is the import alias of the macro being written, so that it finds its neighbours
-struct Scope { data: json.Value, locals: List<json.Member>, links: List<Link>, block: String, level: Int, space: String }
+// `caller` is the body of the `call` block being written: what `{{ caller() }}` shows, with the names and macros
+// that were in reach where the block stands
+struct Scope {
+  data: json.Value, locals: List<json.Member>, links: List<Link>, block: String, level: Int, space: String,
+  filters: FilterSet, caller: List<Node>, caller_locals: List<json.Member>, caller_space: String, has_caller: Bool,
+}
 
 fn string_value(s: view String) -> json.Value { return json.Value.Str(String.from(s)) }
 
@@ -378,6 +455,7 @@ fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
     return evaluate(env, trimmed(e, both + 5, e.len()))
   }
   if e.eq("get_flashed_messages()") { return Ok(path(env, "messages")) }
+  if e.starts_with("get_flashed_messages(") && e.ends_with(")") { return flashed(env, trimmed(e, 21, e.len() - 1)) }
   let equal = outside(e, "==")
   if equal >= 0 {
     let left = evaluate(env, trimmed(e, 0, equal))?
@@ -416,7 +494,58 @@ fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
   if e.len() >= 2 && (e.byte(0) == 34 || e.byte(0) == 39) { return Ok(string_value(unquote(e))) }
   var number = 0
   if e.parse_int(number) { return Ok(json.Value.Int(number)) }
+  if e.eq("true") || e.eq("True") { return Ok(json.Value.Bool(true)) }
+  if e.eq("false") || e.eq("False") { return Ok(json.Value.Bool(false)) }
+  if e.eq("none") || e.eq("None") { return Ok(json.Value.Null) }
   return Ok(path(env, e))
+}
+
+// `get_flashed_messages(with_categories=true, category_filter=['error', 'warning'])`: the messages, or with their
+// categories objects with `category` and `message`; only those of the categories asked for
+fn flashed(env: view Scope, arguments: view String) -> Result<json.Value, String> {
+  var with_categories = false
+  var wanted = List<String>.new()
+  let parts = comma_parts_outside(arguments)
+  for i in 0..parts.len() {
+    let equals = parts.at(i).find("=")
+    if equals <= 0 { return Err("get_flashed_messages takes with_categories= and category_filter=") }
+    let key = trimmed(parts.at(i), 0, equals)
+    var value = trimmed(parts.at(i), equals + 1, parts.at(i).len())
+    if key.eq("with_categories") { with_categories = truthy(evaluate(env, value)?) } else if key.eq("category_filter") {
+      if value.starts_with("[") && value.ends_with("]") { value = trimmed(value, 1, value.len() - 1) }
+      let names = comma_parts_outside(value)
+      for k in 0..names.len() { wanted.push(unquote(names.at(k))) }
+    } else { return Err("get_flashed_messages does not take `{key}`") }
+  }
+  var out = List<json.Value>.new()
+  let flashes = items_of(path(env, "flashes"))
+  for n in 0..flashes.len() {
+    let item = flashes.at(n)
+    let category = match json.get_str(item, "category") { Some(found) => { found.clone() } None => { String.new() } }
+    if !wanted.is_empty() && !wanted.contains(category) { continue }
+    if with_categories { out.push(item.clone()) } else {
+      out.push(match json.get(item, "message") { Some(found) => { found.clone() } None => { json.Value.Null } })
+    }
+  }
+  return Ok(json.Value.Arr(move out))
+}
+
+// the parts of a list of arguments that a comma outside quotes, brackets and parentheses separates
+fn comma_parts_outside(list: view String) -> List<String> {
+  var out = List<String>.new()
+  var quote = 0
+  var depth = 0
+  var from = 0
+  for i in 0..list.len() {
+    let b = list.byte(i)
+    if quote != 0 { if b == quote { quote = 0 } continue }
+    if b == 34 || b == 39 { quote = b } else if b == 40 || b == 91 { depth = depth + 1 } else if b == 41 || b == 93 { depth = depth - 1 } else if b == 44 && depth == 0 {
+      out.push(trimmed(list, from, i))
+      from = i + 1
+    }
+  }
+  if from < list.len() { out.push(trimmed(list, from, list.len())) }
+  return move out
 }
 
 // `a + b`, `a - b`, `a * b`, `a // b` and `a % b` (with spaces around the sign): whole numbers, and `+` joins texts
@@ -569,7 +698,10 @@ fn filtered(env: view Scope, base: view String, chain: view String) -> Result<js
         argument = json.Value.Arr(move pair)
       } else if !inside.is_empty() { argument = evaluate(env, inside)? }
     }
-    value = apply(name, value, argument)?
+    let own = env.filters.find(name)
+    if own >= 0 {
+      value = json.Value.Str(env.filters.run.at(own)(shown(value), shown(argument)))
+    } else { value = apply(name, value, argument)? }
   }
   return Ok(move value)
 }
@@ -998,6 +1130,22 @@ fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, block
         }
         continue
       }
+      if expression.eq("caller()") {
+        if !env.has_caller { return Err("caller() is used outside a call block") }
+        // the body is written as it stands where `call` is: its names, its macros, and no caller of its own
+        let body = copy(env.caller)
+        let inner_locals = env.locals.clone()
+        let inner_space = env.space.clone()
+        env.locals = env.caller_locals.clone()
+        env.space = env.caller_space.clone()
+        env.has_caller = false
+        let done = emit(templates, env, body, blocks, depth + 1, out)
+        env.locals = inner_locals.clone()
+        env.space = inner_space.clone()
+        env.has_caller = true
+        let _ = (move done)?
+        continue
+      }
       // a macro's output is already escaped
       var bare = expression.clone()
       if bare.ends_with("|safe") { bare = trimmed(bare, 0, bare.len() - 5) }
@@ -1059,6 +1207,23 @@ fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, block
       env.level = level
       env.space = space.clone()
       while env.locals.len() > mark { let _ = env.locals.pop() }
+    } else if kind == 11 {
+      let macro_at = called(blocks, env.space, nodes.at(i).text)
+      if macro_at < 0 { return Err("`call` needs a macro: `{nodes.at(i).text}` is not one") }
+      let outer_caller = copy(env.caller)
+      let outer_locals = env.caller_locals.clone()
+      let outer_space = env.caller_space.clone()
+      let outer_has = env.has_caller
+      env.caller = copy(nodes.at(i).body)
+      env.caller_locals = env.locals.clone()
+      env.caller_space = env.space.clone()
+      env.has_caller = true
+      let done = call(templates, env, blocks, macro_at, nodes.at(i).text, depth, out)
+      env.caller = copy(outer_caller)
+      env.caller_locals = outer_locals.clone()
+      env.caller_space = outer_space.clone()
+      env.has_caller = outer_has
+      let _ = (move done)?
     } else if kind == 7 {
       let value = evaluate(env, nodes.at(i).text)?
       env.locals.push(json.member(nodes.at(i).name, move value))
@@ -1097,20 +1262,55 @@ fn page(templates: view Templates, env: mut Scope, name: view String, inherited:
 
 /// The page of template `name` with `data` (an object); `links` answer its `url_for`.
 pub fn render(templates: view Templates, name: view String, data: json.Value, links: view List<Link>) -> Result<String, String> {
+  var none = filter_set()
+  return render_with(templates, none, name, move data, links)
+}
+
+// the globals, under what `data` already has
+fn with_globals(templates: view Templates, data: json.Value) -> json.Value {
+  var members = List<json.Member>.new()
+  match data {
+    Obj(given) => { members = given.clone() }
+    _ => {}
+  }
+  for i in 0..templates.global_names.len() {
+    var present = false
+    for k in 0..members.len() { if members.at(k).key.eq(templates.global_names.at(i)) { present = true } }
+    if !present { members.push(json.member(templates.global_names.at(i), templates.global_values.at(i).clone())) }
+  }
+  return json.object(move members)
+}
+
+/// `render` with filters of your own.
+pub fn render_with(templates: view Templates, filters: mut FilterSet, name: view String, data: json.Value, links: view List<Link>) -> Result<String, String> {
   var copies = List<Link>.new()
-  for i in 0..links.len() { copies.push(Link { endpoint: links.at(i).endpoint.clone(), rule: links.at(i).rule.clone() }) }
-  var env = Scope { data: move data, locals: List<json.Member>.new(), links: move copies, block: String.new(), level: 0, space: String.new() }
+  for i in 0..links.len() { copies.push(Link { endpoint: links.at(i).endpoint.clone(), rule: links.at(i).rule.clone(), defaults: links.at(i).defaults.clone() }) }
+  var env = Scope {
+    data: with_globals(templates, move data), locals: List<json.Member>.new(), links: move copies, block: String.new(), level: 0, space: String.new(),
+    filters: filter_set(), caller: List<Node>.new(), caller_locals: List<json.Member>.new(), caller_space: String.new(), has_caller: false,
+  }
   var out = String.new()
   let wanted = name.clone()
   let none = List<Macro>.new()
-  page(templates, env, wanted, none, 0, out)?
+  // the functions are moved into the page's scope and back again, which turns them over twice
+  while !filters.names.is_empty() { env.filters.add(filters.names.pop(), filters.run.pop()) }
+  let written = page(templates, env, wanted, none, 0, out)
+  while !env.filters.names.is_empty() { filters.add(env.filters.names.pop(), env.filters.run.pop()) }
+  let _ = (move written)?
   return Ok(move out)
 }
 
 /// The page of the template text `source`, which can extend or include the named templates.
 pub fn render_source(known: view Templates, source: view String, data: json.Value, links: view List<Link>) -> Result<String, String> {
+  var none = filter_set()
+  return render_source_with(known, none, source, move data, links)
+}
+
+/// `render_source` with filters of your own.
+pub fn render_source_with(known: view Templates, filters: mut FilterSet, source: view String, data: json.Value, links: view List<Link>) -> Result<String, String> {
   var all = templates()
   for i in 0..known.names.len() { all.add(known.names.at(i), known.sources.at(i)) }
+  for i in 0..known.global_names.len() { all.add_global(known.global_names.at(i), known.global_values.at(i).clone()) }
   all.add("<string>", source)
-  return render(all, "<string>", move data, links)
+  return render_with(all, filters, "<string>", move data, links)
 }
