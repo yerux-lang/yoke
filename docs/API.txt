@@ -16,9 +16,12 @@ testing: Client.fn cookie(view self, name: view String) -> Option<String>
 testing: Client.fn delete(mut self, target: view String) -> server.Response
 testing: Client.fn follow(mut self, answer: view server.Response) -> server.Response
 testing: Client.fn get(mut self, target: view String) -> server.Response
+testing: Client.fn head(mut self, target: view String) -> server.Response
+testing: Client.fn options(mut self, target: view String) -> server.Response
 testing: Client.fn patch_json(mut self, target: view String, value: view json.Value) -> server.Response
 testing: Client.fn post_form(mut self, target: view String, fields: view List < (String, String) >) -> server.Response
 testing: Client.fn post_json(mut self, target: view String, value: view json.Value) -> server.Response
+testing: Client.fn post_multipart(mut self, target: view String, fields: view List<(String, String)>, files: view List<(String, String, String)>) -> server.Response
 testing: Client.fn put_json(mut self, target: view String, value: view json.Value) -> server.Response
 testing: Client.fn request(mut self, method: view String, target: view String, content_type: view String, body: view String) -> server.Response
 testing: Client.fn request_with(mut self, method: view String, target: view String, headers: view List<(String, String)>, content_type: view String, body: view String) -> server.Response
@@ -30,6 +33,7 @@ testing: Session.fn pop(mut self, key: view String)
 testing: Session.fn set(mut self, key: view String, value: view String)
 testing: fn client<S: yoke.Application>(app: S, cfg: yoke.Config) -> Client<S>
 testing: fn header(answer: view server.Response, name: view String) -> String
+testing: fn json_body(answer: view server.Response) -> Result<json.Value, String>
 testing: fn live<S: yoke.Application>(app: S, cfg: yoke.Config, visit: shared fn(Int) -> List<String>) -> List<String>
 testing: struct Client
 testing: struct Session
@@ -90,6 +94,7 @@ yoke: Context.fn json_body(view self) -> Result<json.Value, Abort>
 yoke: Context.fn log_at(mut self, level: view String, message: view String)
 yoke: Context.fn redirect_to(view self, endpoint: view String) -> Result<Response, Abort>
 yoke: Context.fn render(mut self, name: view String, data: json.Value) -> Result<Response, Abort>
+yoke: Context.fn render_string(mut self, source: view String, data: json.Value) -> Result<Response, Abort>
 yoke: Context.fn scheme(view self) -> String
 yoke: Context.fn send_from_directory(mut self, directory: view String, name: view String, download_name: view String) -> Result<Response, Abort>
 yoke: Context.fn session_clear(mut self)

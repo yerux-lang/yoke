@@ -2,7 +2,7 @@
 
 **Documentation:** <https://yerux-lang.github.io/yoke/>
 
-A web microframework over `std.http.server`, in the style of Flask. Install Yerux 3.0.0 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 3.2.7 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
 
 [Deploying](docs/DEPLOY.md) · [API](docs/API.txt) · [Stability](docs/STABILITY.md) ·
 [Migrating to 1.0](docs/MIGRATION.md) · [Benchmarks](docs/BENCHMARKS.md) ·
@@ -52,6 +52,7 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 | `before_request`, `after_request`, `errorhandler` | methods of `app`, in `setup` |
 | `Blueprint.before_request` | `app.before_blueprint_request(hook)` inside the blueprint's `register` |
 | `render_template("x.html", a=..)` | `c.render("x.html", json_object)` |
+| `render_template_string(src, a=..)` | `c.render_string(src, json_object)`; the text is code, never built from visitor input |
 | `app.config`, `from_file` | `yoke.configure(key)`, `cfg.from_toml(file)`, `cfg.from_env()` |
 | `app.test_client()` | `import yoke.testing`, `testing.client(app, cfg)`; `get`, `post_form`, `post_json`, `follow`, `cookie` |
 | `put`, `patch`, `delete` | `app.put` / `app.patch` / `app.delete` |
@@ -80,12 +81,14 @@ in an existing directory and returns the generated name. Choose a directory outs
 `loop.first`, `loop.last`), `set`, `extends`, `block` with `{{ super() }}`, `include` and comments.
 Expressions have `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not`, `and`, `or`. Filters can be chained:
 `upper`, `lower`, `capitalize`, `title`, `trim`, `length`, `first`, `last`, `reverse`, `join(', ')`,
-`default('-')` (for a missing value), `safe` and `e`. Every value is escaped unless the expression ends in
+`default('-')` (for a missing value), `replace('a', 'b')`, `truncate(80)`, `urlencode`, `striptags`, `int`, `abs`, `string`,
+`sort`, `sum`, `min`, `max`, `tojson` (safe inside a `<script>`: write `{{ v|tojson|safe }}`), `safe` and `e`. Every value is escaped unless the expression ends in
 `|safe`. Macros take positional and named arguments with defaults, and come from the same template,
 `{% import 'ui.html' as ui %}` or `{% from 'ui.html' import field %}`; they see the page data and their
 parameters. A call stands alone in `{{ }}`. Blocks nest and can be
 overridden one by one. An included template is a page of its own, with its own `extends` and blocks, and sees
-the data, loop variables and macros of the template that includes it. A subset of Jinja: no arithmetic, no `call` blocks.
+the data, loop variables and macros of the template that includes it. `url_for('post', id=3, _anchor='comments')` ends the URL in a fragment. Whole-number arithmetic works with spaces around
+the sign: `{{ loop.index + 1 }}`, `{{ n * 2 }}`, `//` and `%` (and `+` joins texts). A subset of Jinja: no `call` blocks.
 
 ## Five-minute tour
 
@@ -97,6 +100,8 @@ Run `bash check.sh` from the package root for all of them.
 
 ## Deployment scope
 
+- Every answer carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: same-origin`
+  unless the view or a hook set its own; `cfg.security_headers = false` (or `YOKE_SECURITY_HEADERS=false`) turns the defaults off.
 - `cfg.csrf = true` verifies `X-CSRF-Token` or the `csrf_token` form field on unsafe requests. Templates receive
   the token automatically. Signed session cookies are readable by the client. Enable `secure_cookies` behind HTTPS.
 - `setup` builds a route table per request. Keep persistent request-to-request state in the application struct,
@@ -233,12 +238,12 @@ factory different things. See the [tutorial](docs/tutorial/01-factory.md).
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters, nested blueprints, `url_value_preprocessor`, `OPTIONS`, external URLs | strict slashes (a final slash is optional), subdomain rules, custom converters, `url_defaults`, `_anchor` |
 | Views | functions, view classes, error handlers (by status and catch-all, also per blueprint), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
 | Request and response | args, form, files, JSON, headers, cookies, downloads, host, trusted hosts, proxy headers | remote address (not given by the standard server) |
-| Templates | inheritance, include, macros, filters, context processors | arithmetic, `call` blocks, custom filters and globals, `render_template_string` |
+| Templates | inheritance, include, macros, filters, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors | `call` blocks, custom filters and globals |
 | Sessions and flashing | signed cookie session, categories | permanent sessions, custom session interface, category filtering in `get_flashed_messages` |
 | Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |
 | Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, reloader, debugger (Yerux is compiled) |
 | Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database with `db` commands, cache, mail, translations | a registry of extensions, installing one from this repository by git |
-| Testing | client with cookies and headers, session transactions | CLI runner |
+| Testing | client with cookies and headers, `head`, `options`, multipart posts, JSON answers, session transactions | CLI runner |
 | Examples | hello, checks, todo, blog, flaskr (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions), start, chat (WebSocket), cookbook | JavaScript fetch, background tasks |
 | Docs | this README, getting started, tutorial, testing guide, cookbook, deployment guide, API list, stability, migration, benchmarks, example READMEs | reference pages |
 

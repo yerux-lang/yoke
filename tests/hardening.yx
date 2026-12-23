@@ -1,0 +1,124 @@
+// Default security headers, templates from text, and the helpers of the test client.
+import yoke
+import testing
+import std.json
+import std.http.server
+
+struct Site {}
+
+fn plain(_site: view Site, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("plain"))
+}
+
+fn framed(_site: view Site, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var answer = yoke.text("framed")
+  yoke.header(answer, "X-Frame-Options", "DENY")
+  return Ok(move answer)
+}
+
+fn inline(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var data = json.record()
+  data.put_str("who", "<Ada>")
+  return c.render_string("Hello {{{{ who }}}} {{{{ n + 1 }}}}", data.value())
+}
+
+fn inline_page(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var data = json.record()
+  data.put_str("who", "Ada")
+  return c.render_string("{{% extends 'base' %}}{{% block body %}}Hi {{{{ who }}}}{{% endblock %}}", data.value())
+}
+
+fn broken(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.render_string("{{% if %}}", json.record().value())
+}
+
+fn upload(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("{c.form("title")}:{c.files.len()}:{c.files.at(0).filename}:{c.files.at(0).data.len()}"))
+}
+
+fn echo(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let body = c.json_body()?
+  return Ok(yoke.jsonify(body))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/", "plain", plain)
+    app.get("/framed", "framed", framed)
+    app.get("/inline", "inline", inline)
+    app.get("/inline-page", "inline_page", inline_page)
+    app.get("/broken", "broken", broken)
+    app.post("/upload", "upload", upload)
+    app.post("/echo", "echo", echo)
+  }
+}
+
+fn config() -> yoke.Config {
+  var cfg = yoke.configure("a secret only for the tests, 32 bytes")
+  cfg.add_template("base", "[{{% block body %}}{{% endblock %}}]")
+  return move cfg
+}
+
+test "answers carry the default security headers, including errors" {
+  var client = testing.client(Site {}, config())
+  for target in ["/", "/nothing"] {
+    let answer = client.get(target)
+    assert(testing.header(answer, "X-Content-Type-Options").eq("nosniff"))
+    assert(testing.header(answer, "X-Frame-Options").eq("SAMEORIGIN"))
+    assert(testing.header(answer, "Referrer-Policy").eq("same-origin"))
+  }
+}
+
+test "a view's own value for a security header is kept, not repeated" {
+  var client = testing.client(Site {}, config())
+  let answer = client.get("/framed")
+  var count = 0
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.to_lower().eq("x-frame-options") { count = count + 1 }
+  }
+  assert_eq(count, 1)
+  assert(testing.header(answer, "X-Frame-Options").eq("DENY"))
+}
+
+test "security headers can be turned off" {
+  var cfg = config()
+  cfg.security_headers = false
+  var client = testing.client(Site {}, move cfg)
+  let answer = client.get("/")
+  assert(testing.header(answer, "X-Content-Type-Options").is_empty())
+}
+
+test "render_string escapes, extends the known templates and reports errors" {
+  var client = testing.client(Site {}, config())
+  let page = client.get("/inline")
+  assert_eq(page.status, 200)
+  assert(page.body.starts_with("Hello &lt;Ada&gt; "))
+  let wrapped = client.get("/inline-page")
+  assert(wrapped.body.eq("[Hi Ada]"))
+  assert_eq(client.get("/broken").status, 500)
+}
+
+test "the test client posts multipart and reads JSON answers" {
+  var client = testing.client(Site {}, config())
+  var fields = List<(String, String)>.new()
+  fields.push((String.from("title"), String.from("hello")))
+  var files = List<(String, String, String)>.new()
+  files.push((String.from("doc"), String.from("a.txt"), String.from("12345")))
+  let sent = client.post_multipart("/upload", fields, files)
+  assert_eq(sent.status, 200)
+  assert(sent.body.eq("hello:1:a.txt:5"))
+
+  var value = json.record()
+  value.put_int("n", 3)
+  let answer = client.post_json("/echo", value.value())
+  let parsed = testing.json_body(answer).unwrap()
+  assert_eq(json.get_int(parsed, "n").unwrap_or(0), 3)
+  assert(testing.json_body(client.get("/")).is_err())
+}
+
+test "HEAD and OPTIONS reach the router" {
+  var client = testing.client(Site {}, config())
+  assert_eq(client.options("/").status, 204)
+  assert(testing.header(client.options("/"), "Allow").contains("GET"))
+  assert_eq(client.head("/nothing").status, 404)
+}

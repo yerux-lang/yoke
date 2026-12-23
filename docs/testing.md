@@ -22,11 +22,13 @@ var client = testing.client(move app, factory.config(SECRET))
 | `client.get(target)` | a `GET` |
 | `client.post_form(target, fields)` | a form |
 | `client.post_json(target, value)`, `put_json`, `patch_json` | JSON |
-| `client.delete(target)` | a `DELETE` |
+| `client.delete(target)`, `head`, `options` | a `DELETE`, `HEAD` or `OPTIONS` |
+| `client.post_multipart(target, fields, files)` | `multipart/form-data`: text fields and files as (field, name, bytes) |
 | `client.request_with(method, target, headers, content_type, body)` | anything, with extra headers |
 | `client.follow(answer)` | a `GET` of the `Location` of a redirect |
 
-An answer has `status`, `headers` and `body`; `testing.header(answer, name)` reads a header.
+An answer has `status`, `headers` and `body`; `testing.header(answer, name)` reads a header and
+`testing.json_body(answer)` parses the body as JSON.
 
 Bind an answer to a name before looking inside its body:
 

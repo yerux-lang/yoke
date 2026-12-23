@@ -107,11 +107,15 @@ fn fill(rule: view String, params: view List < (String, String) >) -> Result<Str
     if !found { return Err("url_for: the rule {rule} needs `{name}`") }
   }
   var separator = "?"
+  var anchor = String.new()
   for k in 0..params.len() {
     if used.at(k) { continue }
+    // `_anchor` is the fragment, as in Flask
+    if params.at(k).0.eq("_anchor") { anchor = String.from("#{quote(params.at(k).1)}") continue }
     out.push_str("{separator}{quote(params.at(k).0)}={quote(params.at(k).1)}")
     separator = "&"
   }
+  out.push_str(anchor)
   return Ok(move out)
 }
 
@@ -331,6 +335,29 @@ fn outside(e: view String, operator: view String) -> Int {
   return -1
 }
 
+// like `outside`, but the last one: arithmetic groups from the left
+fn outside_last(e: view String, operator: view String) -> Int {
+  var quote = 0
+  var depth = 0
+  var found = -1
+  for i in 0..e.len() {
+    let b = e.byte(i)
+    if quote != 0 {
+      if b == quote { quote = 0 }
+      continue
+    }
+    if b == 34 || b == 39 { quote = b continue }
+    if b == 40 { depth = depth + 1 }
+    if b == 41 { depth = depth - 1 }
+    if depth == 0 && i + operator.len() <= e.len() {
+      var same = true
+      for k in 0..operator.len() { if e.byte(i + k) != operator.byte(k) { same = false break } }
+      if same { found = i }
+    }
+  }
+  return found
+}
+
 fn trimmed(s: view String, from: Int, to: Int) -> String {
   let part = s.slice(from, to)
   return String.from(part.trim())
@@ -378,6 +405,11 @@ fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
     Some(answer) => { return Ok(json.Value.Bool(answer)) }
     None => {}
   }
+  let calculated = arithmetic(env, e)?
+  match move calculated {
+    Some(value) => { return Ok(move value) }
+    None => {}
+  }
   let bar = outside(e, "|")
   if bar >= 0 { return filtered(env, trimmed(e, 0, bar), trimmed(e, bar + 1, e.len())) }
   if e.starts_with("url_for(") && e.ends_with(")") { return link(env, trimmed(e, 8, e.len() - 1)) }
@@ -385,6 +417,47 @@ fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
   var number = 0
   if e.parse_int(number) { return Ok(json.Value.Int(number)) }
   return Ok(path(env, e))
+}
+
+// `a + b`, `a - b`, `a * b`, `a // b` and `a % b` (with spaces around the sign): whole numbers, and `+` joins texts
+fn arithmetic(env: view Scope, e: view String) -> Result<Option<json.Value>, String> {
+  var sign = String.new()
+  var at = -1
+  let plus = outside_last(e, " + ")
+  let minus = outside_last(e, " - ")
+  if plus >= 0 || minus >= 0 {
+    if plus > minus { sign = String.from("+") at = plus } else { sign = String.from("-") at = minus }
+  } else {
+    let times = outside_last(e, " * ")
+    let divide = outside_last(e, " // ")
+    let rest = outside_last(e, " % ")
+    var best = times
+    sign = String.from("*")
+    if divide > best { best = divide sign = String.from("//") }
+    if rest > best { best = rest sign = String.from("%") }
+    at = best
+  }
+  if at < 0 { return Ok(Option<json.Value>.None) }
+  let left = evaluate(env, trimmed(e, 0, at))?
+  let right = evaluate(env, trimmed(e, at + sign.len() + 2, e.len()))?
+  match json.as_int(left) {
+    Some(a) => {
+      match json.as_int(right) {
+        Some(b) => {
+          if sign.eq("+") { return Ok(Some(json.Value.Int(a + b))) }
+          if sign.eq("-") { return Ok(Some(json.Value.Int(a - b))) }
+          if sign.eq("*") { return Ok(Some(json.Value.Int(a * b))) }
+          if b == 0 { return Err("`{e}` divides by zero") }
+          if sign.eq("//") { return Ok(Some(json.Value.Int(a / b))) }
+          return Ok(Some(json.Value.Int(a % b)))
+        }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  if sign.eq("+") { return Ok(Some(json.Value.Str("{shown(left)}{shown(right)}"))) }
+  return Err("`{e}` needs two numbers")
 }
 
 // `<=`, `>=`, `<` and `>` between two numbers or two texts
@@ -486,7 +559,15 @@ fn filtered(env: view Scope, base: view String, chain: view String) -> Result<js
       if !call.ends_with(")") { return Err("the filter `{call}` is not closed") }
       name = trimmed(call, 0, open)
       let inside = trimmed(call, open + 1, call.len() - 1)
-      if !inside.is_empty() { argument = evaluate(env, inside)? }
+      if name.eq("replace") {
+        // two arguments: what to find and what to put instead
+        let comma = outside(inside, ",")
+        if comma < 0 { return Err("replace takes two arguments") }
+        var pair = List<json.Value>.new()
+        pair.push(evaluate(env, trimmed(inside, 0, comma))?)
+        pair.push(evaluate(env, trimmed(inside, comma + 1, inside.len()))?)
+        argument = json.Value.Arr(move pair)
+      } else if !inside.is_empty() { argument = evaluate(env, inside)? }
     }
     value = apply(name, value, argument)?
   }
@@ -537,7 +618,53 @@ fn apply(name: view String, value: view json.Value, argument: view json.Value) -
     items.reverse()
     return Ok(json.Value.Arr(move items))
   }
+  if name.eq("sort") || name.eq("sum") || name.eq("min") || name.eq("max") { return aggregate(name, value) }
   let text = shown(value)
+  if name.eq("int") {
+    var number = 0
+    match json.as_int(value) {
+      Some(_) => { return Ok(value.clone()) }
+      None => {}
+    }
+    if text.trim().parse_int(number) { return Ok(json.Value.Int(number)) }
+    return Ok(json.Value.Int(0))
+  }
+  if name.eq("abs") {
+    match json.as_int(value) {
+      Some(n) => { if n < 0 { return Ok(json.Value.Int(0 - n)) } return Ok(json.Value.Int(n)) }
+      None => { return Err("abs needs a number") }
+    }
+  }
+  if name.eq("string") { return Ok(json.Value.Str(text.clone())) }
+  if name.eq("urlencode") { return Ok(json.Value.Str(quote(text))) }
+  if name.eq("tojson") { return Ok(json.Value.Str(script_json(value))) }
+  if name.eq("striptags") { return Ok(json.Value.Str(strip_tags(text))) }
+  if name.eq("replace") {
+    let pair = items_of(argument)
+    if pair.len() != 2 { return Err("replace takes two arguments") }
+    let from = shown(pair.at(0))
+    if from.is_empty() { return Ok(json.Value.Str(text.clone())) }
+    return Ok(json.Value.Str(text.replace(from, shown(pair.at(1)))))
+  }
+  if name.eq("truncate") {
+    var limit = 255
+    match json.as_int(argument) {
+      Some(n) => { limit = n }
+      None => {}
+    }
+    var count = 0
+    var cut = text.len()
+    for i in 0..text.len() {
+      if text.byte(i) < 128 || text.byte(i) >= 192 {
+        if count == limit { cut = i break }
+        count = count + 1
+      }
+    }
+    if cut >= text.len() { return Ok(json.Value.Str(text.clone())) }
+    var short = String.from(text.slice(0, cut))
+    short.push_str("...")
+    return Ok(json.Value.Str(move short))
+  }
   if name.eq("upper") { return Ok(json.Value.Str(text.to_upper())) }
   if name.eq("lower") { return Ok(json.Value.Str(text.to_lower())) }
   if name.eq("trim") { return Ok(string_value(String.from(text.trim()))) }
@@ -552,6 +679,73 @@ fn apply(name: view String, value: view json.Value, argument: view json.Value) -
     return Ok(json.Value.Str(move out))
   }
   return Err("unknown filter `{name}`")
+}
+
+// `sort`, `sum`, `min` and `max` of a list of whole numbers or of texts
+fn aggregate(name: view String, value: view json.Value) -> Result<json.Value, String> {
+  let items = items_of(value)
+  var numbers = List<Int>.new()
+  var words_list = List<String>.new()
+  for i in 0..items.len() {
+    match json.as_int(items.at(i)) {
+      Some(n) => { numbers.push(n) }
+      None => {}
+    }
+    words_list.push(shown(items.at(i)))
+  }
+  let numeric = numbers.len() == items.len()
+  if name.eq("sum") {
+    if !numeric { return Err("sum needs numbers") }
+    var total = 0
+    for i in 0..numbers.len() { total = total + numbers.at(i) }
+    return Ok(json.Value.Int(total))
+  }
+  var order = List<Int>.new()
+  for i in 0..items.len() { order.push(i) }
+  // insertion sort: lists in pages are short
+  for i in 1..order.len() {
+    var k = i
+    while k > 0 {
+      var after = false
+      if numeric { after = numbers.at(order.at(k - 1)) > numbers.at(order.at(k)) } else { after = words_list.at(order.at(k - 1)).cmp(words_list.at(order.at(k))) > 0 }
+      if !after { break }
+      let held = order.at(k)
+      order.set(k, order.at(k - 1))
+      order.set(k - 1, held)
+      k = k - 1
+    }
+  }
+  if name.eq("sort") {
+    var sorted = List<json.Value>.new()
+    for i in 0..order.len() { sorted.push(items.at(order.at(i)).clone()) }
+    return Ok(json.Value.Arr(move sorted))
+  }
+  if items.is_empty() { return Ok(json.Value.Null) }
+  if name.eq("min") { return Ok(items.at(order.at(0)).clone()) }
+  return Ok(items.at(order.at(order.len() - 1)).clone())
+}
+
+// JSON that is safe in a `<script>` block or an attribute: no `<`, `>`, `&` or `'` is left as it is
+fn script_json(value: view json.Value) -> String {
+  let text = json.to_string(value)
+  var out = String.new()
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b == 60 { out.push_str("\\u003c") } else if b == 62 { out.push_str("\\u003e") } else if b == 38 { out.push_str("\\u0026") } else if b == 39 { out.push_str("\\u0027") } else { out.push_byte(b) }
+  }
+  return move out
+}
+
+fn strip_tags(text: view String) -> String {
+  var out = String.new()
+  var inside = false
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b == 60 { inside = true continue }
+    if b == 62 && inside { inside = false continue }
+    if !inside { out.push_byte(b) }
+  }
+  return move out
 }
 
 // the arguments of url_for: the endpoint, then name=expression
@@ -911,4 +1105,12 @@ pub fn render(templates: view Templates, name: view String, data: json.Value, li
   let none = List<Macro>.new()
   page(templates, env, wanted, none, 0, out)?
   return Ok(move out)
+}
+
+/// The page of the template text `source`, which can extend or include the named templates.
+pub fn render_source(known: view Templates, source: view String, data: json.Value, links: view List<Link>) -> Result<String, String> {
+  var all = templates()
+  for i in 0..known.names.len() { all.add(known.names.at(i), known.sources.at(i)) }
+  all.add("<string>", source)
+  return render(all, "<string>", move data, links)
 }

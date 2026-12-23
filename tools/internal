@@ -3,3 +3,4 @@
 : Server\.fn (begin|build|context|failed|finish|gate|matched|run_view)\(
 : Client\.fn keep\(
 : Context\.fn pending\(
+: Context\.fn render_page\(

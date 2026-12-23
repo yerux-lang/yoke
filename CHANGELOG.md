@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Needs Yerux 3.2.7 or newer.
+
+- Default security headers on every answer (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`),
+  kept when a view sets its own, off with `cfg.security_headers = false`.
+- Templates: whole-number arithmetic, the filters `replace`, `truncate`, `urlencode`, `striptags`, `int`, `abs`,
+  `string`, `sort`, `sum`, `min`, `max` and `tojson`, and `_anchor` in `url_for`.
+- `c.render_string`, as `render_template_string`.
+- Test client: `head`, `options`, `post_multipart` and `testing.json_body`.
+
 ## 1.0.0
 
 Requires Yerux 2.1.2 or newer. See [Migrating to 1.0](docs/MIGRATION.md).

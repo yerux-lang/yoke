@@ -16,6 +16,11 @@ application owns its business authorization and any access to shared storage.
 
 - Templates escape interpolated HTML by default. Treat template source, `|safe`, and HTML passed to
   response constructors as trusted code. Use `local_redirect` for return paths supplied by clients.
+- Answers carry `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` by default; a view may set
+  its own value, and `cfg.security_headers = false` removes the defaults. Add `Content-Security-Policy` and
+  `Strict-Transport-Security` in an `after_request` hook or at the proxy, for they depend on the site.
+- `c.render_string` compiles template text as code. Never build that text from request data; pass data as
+  the second argument. `|tojson|safe` is the way to put data in a `<script>`; `|safe` alone is not.
 - Enable CSRF for browser forms that use cookies. Exemptions are for endpoints whose authorization
   is independent of cookies. Signed sessions protect integrity, not confidentiality. Clearing or
   reissuing a signed cookie cannot revoke a previously copied value. Use a server-side session store

@@ -85,6 +85,14 @@ pub fn header(answer: view server.Response, name: view String) -> String {
   return String.new()
 }
 
+/// The body of an answer as JSON, `Err` when it is not.
+pub fn json_body(answer: view server.Response) -> Result<json.Value, String> {
+  match json.parse(answer.body) {
+    Ok(value) => { return Ok(move value) }
+    Err(_) => { return Err("the body is not JSON") }
+  }
+}
+
 impl < S: yoke.Application > Client<S> {
   fn request(mut self, method: view String, target: view String, content_type: view String, body: view String) -> server.Response {
     let none = List<(String, String)>.new()
@@ -186,6 +194,24 @@ impl < S: yoke.Application > Client<S> {
   }
 
   fn delete(mut self, target: view String) -> server.Response { return self.request("DELETE", target, "", "") }
+
+  fn head(mut self, target: view String) -> server.Response { return self.request("HEAD", target, "", "") }
+
+  fn options(mut self, target: view String) -> server.Response { return self.request("OPTIONS", target, "", "") }
+
+  /// Posts `multipart/form-data`: the text fields, then the files as (field, file name, bytes).
+  fn post_multipart(mut self, target: view String, fields: view List<(String, String)>, files: view List<(String, String, String)>) -> server.Response {
+    let boundary = "yokeBoundary7d3f9a"
+    var body = String.new()
+    for i in 0..fields.len() {
+      body.push_str("--{boundary}\r\nContent-Disposition: form-data; name=\"{fields.at(i).0}\"\r\n\r\n{fields.at(i).1}\r\n")
+    }
+    for i in 0..files.len() {
+      body.push_str("--{boundary}\r\nContent-Disposition: form-data; name=\"{files.at(i).0}\"; filename=\"{files.at(i).1}\"\r\nContent-Type: application/octet-stream\r\n\r\n{files.at(i).2}\r\n")
+    }
+    body.push_str("--{boundary}--\r\n")
+    return self.request("POST", target, "multipart/form-data; boundary={boundary}", body)
+  }
 
   fn put_json(mut self, target: view String, value: view json.Value) -> server.Response {
     return self.request("PUT", target, "application/json", json.to_string(value))

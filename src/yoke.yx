@@ -202,6 +202,8 @@ pub struct Config {
   trusted_hosts: List<String>,
   /// believe `X-Forwarded-Host` and `X-Forwarded-Proto`: only behind a proxy that sets them
   trust_proxy: Bool,
+  /// adds `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` to every answer that lacks them
+  security_headers: Bool,
 }
 
 /// A configuration class, as `app.config.from_object`: a type whose `apply` changes the settings. Give
@@ -227,10 +229,11 @@ pub fn configure(secret_key: view String) -> Config {
     values: List<(String, String)>.new(),
     trusted_hosts: List<String>.new(),
     trust_proxy: false,
+    security_headers: true,
   }
 }
 
-struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool> }
 
 derive FromConfig for FileSettings
 
@@ -249,6 +252,7 @@ fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
   match found.static_folder { Some(value) => { c.static_folder = value.clone() } None => {} }
   match found.template_folder { Some(value) => { c.template_folder = value.clone() } None => {} }
   match found.csrf { Some(value) => { c.csrf = value } None => {} }
+  match found.security_headers { Some(value) => { c.security_headers = value } None => {} }
   match found.secure_cookies { Some(value) => { c.secure_cookies = value } None => {} }
   match found.session_lifetime { Some(value) => { c.session_lifetime_s = value } None => {} }
   match found.max_body { Some(value) => { c.max_body = value } None => {} }
@@ -1084,6 +1088,17 @@ impl Context {
   /// The page of a template. `data` is an object; the template also sees `g`, `session`, `request` and
   /// `messages` (the flashed ones, which this takes).
   fn render(mut self, name: view String, data: json.Value) -> Result<Response, Abort> {
+    return self.render_page(name, "", move data)
+  }
+
+  /// `render_template_string`: the page of template text `source`, with the same data as `render`. The text is
+  /// code: never build it from what a visitor sent. Each call parses it again, so keep the pages you serve
+  /// often in files or `cfg.add_template`.
+  fn render_string(mut self, source: view String, data: json.Value) -> Result<Response, Abort> {
+    return self.render_page("<string>", source, move data)
+  }
+
+  fn render_page(mut self, name: view String, source: view String, data: json.Value) -> Result<Response, Abort> {
     var members = List<json.Member>.new()
     match data {
       Obj(given) => { members = given.clone() }
@@ -1121,13 +1136,23 @@ impl Context {
     members.push(json.member("messages", json.Value.Arr(move messages)))
     members.push(json.member("flashes", json.Value.Arr(move flashes)))
     self.session_pop(String.from(FLASHES))
-    match template.render(self.templates.get(), name, json.object(move members), self.links) {
-      Ok(page) => {
-        self.emit(String.from(TEMPLATE_RENDERED), name)
-        return Ok(html(page))
+    let value = json.object(move members)
+    var result = String.new()
+    var problem = String.new()
+    if source.is_empty() {
+      match template.render(self.templates.get(), name, move value, self.links) {
+        Ok(page) => { result = move page }
+        Err(found) => { problem = move found }
       }
-      Err(problem) => { return Err(abort_with(500, "template {name}: {problem}")) }
+    } else {
+      match template.render_source(self.templates.get(), source, move value, self.links) {
+        Ok(page) => { result = move page }
+        Err(found) => { problem = move found }
+      }
     }
+    if !problem.is_empty() { return Err(abort_with(500, "template {name}: {problem}")) }
+    self.emit(String.from(TEMPLATE_RENDERED), name)
+    return Ok(html(result))
   }
 }
 
@@ -1501,6 +1526,21 @@ impl < S: Application > Server<S> {
   }
 }
 
+fn has_header(answer: view Response, name: view String) -> Bool {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.to_lower().eq(name) { return true }
+  }
+  return false
+}
+
+// defaults against content sniffing, framing and referrer leaks; an answer's own value is kept
+fn add_security_headers(cfg: view Config, answer: mut Response) {
+  if !cfg.security_headers { return }
+  if !has_header(answer, "x-content-type-options") { server.add_header(answer, "X-Content-Type-Options", "nosniff") }
+  if !has_header(answer, "x-frame-options") { server.add_header(answer, "X-Frame-Options", "SAMEORIGIN") }
+  if !has_header(answer, "referrer-policy") { server.add_header(answer, "Referrer-Policy", "same-origin") }
+}
+
 fn trusted(cfg: view Config, req: view server.Request) -> Bool {
   if cfg.trusted_hosts.is_empty() { return true }
   var host = String.new()
@@ -1527,7 +1567,9 @@ fn send_whole(out: mut server.Stream, answer: view Response) {
 impl < S: Application > server.Handler for Server<S> {
   fn handle(view self, req: view server.Request) -> Response {
     if !self.cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
-      return server.static_file(req, self.cfg.static_folder, req.path.slice(8, req.path.len()))
+      var file = server.static_file(req, self.cfg.static_folder, req.path.slice(8, req.path.len()))
+      add_security_headers(self.cfg, file)
+      return move file
     }
     if !trusted(self.cfg, req) { return server.text(400, "unknown host") }
     let app = self.build()
@@ -1588,6 +1630,7 @@ impl < S: Application > server.Handler for Server<S> {
       }
     }
     for i in 0..c.cookies.len() { server.add_header(answer, "Set-Cookie", c.cookies.at(i)) }
+    add_security_headers(self.cfg, answer)
     self.finish(app, c, answer, started)
     return move answer
   }

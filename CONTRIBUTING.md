@@ -1,6 +1,6 @@
 # Contributing
 
-Use the Yerux version listed in the README and run `bash check.sh`. Add a test to the example
+Use the Yerux version listed in the README and run `bash check.sh`, which refuses another version (set `YERUX_VERSION` to test one on purpose). Add a test to the example
 that exercises the behavior you change. The package uses the Yerux standard library and keeps example
 fixtures with the examples that consume them.
 
