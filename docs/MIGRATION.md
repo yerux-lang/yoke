@@ -4,7 +4,7 @@ From 0.9.0 there is nothing to change in the usual application; sessions stay si
 
 ## Before anything
 
-Use Yerux 2.1.2 or newer.
+Use Yerux 3.4.0 or newer (the panic boundary needs `std.recover`).
 
 ## Changes since earlier releases
 

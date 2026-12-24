@@ -23,6 +23,8 @@ import std.json
 import std.log
 import std.net
 import std.path
+import std.recover
+import sessions
 import std.time
 import std.websocket
 import template
@@ -240,6 +242,11 @@ pub struct Config {
   trust_proxy: Bool,
   /// adds `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` to every answer that lacks them
   security_headers: Bool,
+  /// a panic in a view or a hook answers 500 through `errorhandler` and the server goes on (`std.recover`,
+  /// experimental): each request then runs on a thread of its own
+  catch_panics: Bool,
+  /// when not empty, the file (`std.sql`) that keeps the sessions; the cookie holds only a signed id
+  session_database: String,
 }
 
 /// A configuration class, as `app.config.from_object`: a type whose `apply` changes the settings. Give
@@ -266,10 +273,12 @@ pub fn configure(secret_key: view String) -> Config {
     trusted_hosts: List<String>.new(),
     trust_proxy: false,
     security_headers: true,
+    catch_panics: true,
+    session_database: String.new(),
   }
 }
 
-struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String> }
 
 derive FromConfig for FileSettings
 
@@ -289,6 +298,8 @@ fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
   match found.template_folder { Some(value) => { c.template_folder = value.clone() } None => {} }
   match found.csrf { Some(value) => { c.csrf = value } None => {} }
   match found.security_headers { Some(value) => { c.security_headers = value } None => {} }
+  match found.catch_panics { Some(value) => { c.catch_panics = value } None => {} }
+  match found.session_database { Some(value) => { c.session_database = value.clone() } None => {} }
   match found.secure_cookies { Some(value) => { c.secure_cookies = value } None => {} }
   match found.session_lifetime { Some(value) => { c.session_lifetime_s = value } None => {} }
   match found.max_body { Some(value) => { c.max_body = value } None => {} }
@@ -805,6 +816,9 @@ pub struct Context {
   filters: template.FilterSet,
   secret: String,
   secure_cookies: Bool,
+  /// the id of the stored session (`Config.session_database`), "" for a new one
+  session_id: String,
+  session_renewed: Bool,
   /// Set-Cookie lines to add to the answer
   cookies: List<String>,
   events: List<Event>,
@@ -1066,6 +1080,13 @@ impl Context {
   /// by each one); otherwise it is dropped when the browser closes. Clearing the session ends it.
   fn session_permanent(mut self, on: Bool) {
     if on { self.session_set(PERMANENT, "1") } else { self.session_pop(PERMANENT) }
+  }
+
+  /// With `Config.session_database`: save this session under a new id and forget the old one. Call it when
+  /// someone signs in, so that an id planted before is worth nothing afterwards.
+  fn session_renew(mut self) {
+    self.session_renewed = true
+    self.session_changed = true
   }
 
   fn session_clear(mut self) {
@@ -1358,8 +1379,29 @@ fn read_session(req: view server.Request, cfg: view Config) -> Map<String, Strin
     None => { return move out }
   }
   match json.get(payload, "v") {
-    Some(values) => {
-      match values {
+    Some(values) => { read_members(values, out) }
+    None => {}
+  }
+  return move out
+}
+
+fn session_json(values: view Map<String, String>) -> String {
+  var members = List<json.Member>.new()
+  for i in 0..values.len() { members.push(json.member(values.keys.at(i), json.Value.Str(values.vals.at(i).clone()))) }
+  return json.to_string(json.object(move members))
+}
+
+fn session_values(data: view String) -> Map<String, String> {
+  var out = Map<String, String>.new()
+  match json.parse(data) {
+    Ok(found) => { read_members(found, out) }
+    Err(_) => {}
+  }
+  return move out
+}
+
+fn read_members(values: view json.Value, out: mut Map<String, String>) {
+  match values {
         Obj(members) => {
           for i in 0..members.len() {
             match json.as_str(members.at(i).value) {
@@ -1371,9 +1413,18 @@ fn read_session(req: view server.Request, cfg: view Config) -> Map<String, Strin
         _ => {}
       }
     }
-    None => {}
+
+// the signed session cookie; a permanent session outlives the browser: the cookie says for how long
+fn session_cookie_header(answer: mut Response, cfg: view Config, payload: view String, permanent: Bool) -> Bool {
+  if !server.set_signed_session_cookie(answer, cfg.session_cookie, payload, cfg.secret_key) { return false }
+  if cfg.secure_cookies || permanent {
+    let set = answer.headers.pop()
+    var line = set.1.clone()
+    if permanent { line.push_str("; Max-Age={cfg.session_lifetime_s}") }
+    if cfg.secure_cookies { line.push_str("; Secure") }
+    answer.headers.push((set.0.clone(), move line))
   }
-  return move out
+  return true
 }
 
 fn write_session(answer: mut Response, cfg: view Config, values: view Map<String, String>) -> Bool {
@@ -1387,26 +1438,22 @@ fn write_session(answer: mut Response, cfg: view Config, values: view Map<String
   var payload = json.record()
   payload.put("v", json.object(move members))
   payload.put_int("x", now_s() + cfg.session_lifetime_s)
-  if !server.set_signed_session_cookie(answer, cfg.session_cookie, base64.encode(payload.to_json()), cfg.secret_key) { return false }
-  let permanent = values.find(PERMANENT) >= 0
-  if cfg.secure_cookies || permanent {
-    let set = answer.headers.pop()
-    var line = set.1.clone()
-    // a permanent session outlives the browser: the cookie says for how long
-    if permanent { line.push_str("; Max-Age={cfg.session_lifetime_s}") }
-    if cfg.secure_cookies { line.push_str("; Secure") }
-    answer.headers.push((set.0.clone(), move line))
-  }
-  return true
+  return session_cookie_header(answer, cfg, base64.encode(payload.to_json()), values.find(PERMANENT) >= 0)
 }
 
 // ───────────────────────── serving ─────────────────────────
 
 /// The application with its configuration: a `server.Handler`.
-pub struct Server<S> {
+// what one request needs, shared with the thread of its panic boundary
+struct Core<S> {
   app: S,
   cfg: Config,
   templates: Shared<template.Templates>,
+  store: Option<Locked<sessions.Store>>,
+}
+
+pub struct Server<S> {
+  core: Shared<Core<S>>,
   /// the routes that `stream` answers
   streaming: server.Router,
   /// the routes that upgrade to a WebSocket, and how many are open
@@ -1428,10 +1475,61 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
   for i in 0..built.stream_patterns.len() { streaming.add_owned("GET", built.stream_patterns.at(i), i) }
   var sockets = server.router()
   for i in 0..built.sock_patterns.len() { sockets.add_owned("GET", built.sock_patterns.at(i), i) }
-  return Ok(Server { app: move app, cfg: move cfg, templates: Shared.new(move templates), streaming: move streaming, sockets: move sockets, open_sockets: Atomic<Int>.new(0), has_sockets: !built.sock_patterns.is_empty() })
+  var store: Option<Locked<sessions.Store>> = None
+  if !cfg.session_database.is_empty() { store = Some(Locked.new(sessions.open(cfg.session_database)?)) }
+  return Ok(Server { core: Shared.new(Core { app: move app, cfg: move cfg, templates: Shared.new(move templates), store: move store }), streaming: move streaming, sockets: move sockets, open_sockets: Atomic<Int>.new(0), has_sockets: !built.sock_patterns.is_empty() })
 }
 
-impl < S: Application > Server<S> {
+impl < S: Application > Core<S> {
+  // the id and the data of the session the request names, when the store has it
+  fn stored_session(view self, req: view server.Request) -> Result < Option < (String, String) >, String > {
+    let id = match server.signed_session_cookie(req, self.cfg.session_cookie, self.cfg.secret_key) {
+      Some(value) => { move value }
+      None => { return Ok(None) }
+    }
+    match self.store {
+      Some(store) => {
+        let now = now_s()
+        let data = store.with(|kept| { return kept.load(id, now) })?
+        match move data {
+          Some(found) => { return Ok(Some((id.clone(), move found))) }
+          None => { return Ok(None) }
+        }
+      }
+      None => { return Ok(None) }
+    }
+  }
+
+  // writes the session to the store, or drops it, and sets its cookie
+  fn keep_session(view self, answer: mut Response, c: view Context) -> Result<Bool, String> {
+    match self.store {
+      Some(store) => {
+        if c.session.len() == 0 {
+          if !c.session_id.is_empty() { let _ = store.with(|kept| { return kept.delete(c.session_id) })? }
+          server.add_header(answer, "Set-Cookie", expired_cookie(self.cfg.session_cookie, self.cfg.secure_cookies))
+          return Ok(true)
+        }
+        var id = c.session_id.clone()
+        if id.is_empty() || c.session_renewed {
+          if !id.is_empty() { let _ = store.with(|kept| { return kept.delete(c.session_id) })? }
+          match crypto.random_hex(32) {
+            Ok(fresh) => { id = move fresh }
+            Err(_) => { return Err("no random bytes for a session id") }
+          }
+        }
+        let now = now_s()
+        let expires = now + self.cfg.session_lifetime_s
+        let data = session_json(c.session)
+        let _ = store.with(|kept| { return kept.save(id, data, expires, now) })?
+        if !session_cookie_header(answer, self.cfg, id, c.session.find(PERMANENT) >= 0) {
+          return Err("the session cookie could not be set")
+        }
+        return Ok(true)
+      }
+      None => { return Err("no session store") }
+    }
+  }
+
   fn context(view self, req: view server.Request, links: List<template.Link>) -> Result<Context, Abort> {
     let args = match server.query_pairs(req) {
       Ok(found) => { move found }
@@ -1463,6 +1561,24 @@ impl < S: Application > Server<S> {
     }
     var headers = List < (String, String) >.new()
     for i in 0..req.headers.len() { headers.push((req.headers.at(i).0.clone(), req.headers.at(i).1.clone())) }
+    var session_id = String.new()
+    var session = Map<String, String>.new()
+    if self.cfg.session_database.is_empty() {
+      session = read_session(req, self.cfg)
+    } else {
+      match self.stored_session(req) {
+        Ok(found) => {
+          match move found {
+            Some(kept) => {
+              session_id = kept.0.clone()
+              session = session_values(kept.1)
+            }
+            None => {}
+          }
+        }
+        Err(problem) => { return Err(fault(500, "session store: {problem}")) }
+      }
+    }
     return Ok(Context {
       method: req.method.clone(),
       path: req.path.clone(),
@@ -1474,7 +1590,7 @@ impl < S: Application > Server<S> {
       files: move files,
       view_args: List < (String, String) >.new(),
       globals: List<json.Member>.new(),
-      session: read_session(req, self.cfg),
+      session: move session,
       session_changed: false,
       csrf_enabled: self.cfg.csrf,
       links: move links,
@@ -1482,6 +1598,8 @@ impl < S: Application > Server<S> {
       filters: template.filter_set(),
       secret: self.cfg.secret_key.clone(),
       secure_cookies: self.cfg.secure_cookies,
+      session_id: move session_id,
+      session_renewed: false,
       cookies: List<String>.new(),
       events: List<Event>.new(),
       records: List<LogRecord>.new(),
@@ -1575,7 +1693,7 @@ impl < S: Application > Server<S> {
     return move app
   }
 
-  fn begin(view self, app: mut App<S>, req: view server.Request) -> Result<Context, Abort> {
+  fn begin(view self, app: mut App<S>, req: view server.Request, announce: Bool) -> Result<Context, Abort> {
     var links = List<template.Link>.new()
     for i in 0..app.links.len() { links.push(template.Link { endpoint: app.links.at(i).endpoint.clone(), rule: app.links.at(i).rule.clone(), defaults: List<(String, String)>.new() }) }
     var c = self.context(req, move links)?
@@ -1585,7 +1703,7 @@ impl < S: Application > Server<S> {
     c.sinks = !app.log_sinks.is_empty()
     let begin = Event { name: String.from(REQUEST_STARTED), detail: String.new() }
     for i in 0..app.receivers.len() {
-      if app.signal_names.at(i).eq(begin.name) { app.receivers.at(i)(self.app, c, begin) }
+      if announce && app.signal_names.at(i).eq(begin.name) { app.receivers.at(i)(self.app, c, begin) }
     }
     return Ok(move c)
   }
@@ -1672,20 +1790,22 @@ fn send_whole(out: mut server.Stream, answer: view Response) {
   if out.start(answer.status, kind) { let _ = out.send(answer.body) }
 }
 
-impl < S: Application > server.Handler for Server<S> {
-  fn handle(view self, req: view server.Request) -> Response {
-    if !self.cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
-      var file = server.static_file(req, self.cfg.static_folder, req.path.slice(8, req.path.len()))
-      add_security_headers(self.cfg, file, false)
-      return move file
+impl < S: Application > Core<S> {
+  fn save_session(view self, answer: mut Response, c: mut Context) -> Bool {
+    if self.cfg.session_database.is_empty() { return write_session(answer, self.cfg, c.session) }
+    match self.keep_session(answer, c) {
+      Ok(_) => { return true }
+      Err(problem) => {
+        c.error("session store: {problem}")
+        return false
+      }
     }
-    if !trusted(self.cfg, req) {
-      var refusal = server.text(400, "unknown host")
-      add_security_headers(self.cfg, refusal, false)
-      return move refusal
-    }
+  }
+
+  // the whole of a buffered request
+  fn answer(view self, req: view server.Request) -> Response {
     var app = self.build()
-    var c = match self.begin(app, req) {
+    var c = match self.begin(app, req, true) {
       Ok(found) => { move found }
       Err(problem) => {
         var refusal = error_page(problem)
@@ -1741,7 +1861,7 @@ impl < S: Application > server.Handler for Server<S> {
       server.add_header(answer, "Cache-Control", "no-store")
     }
     if c.session_changed || c.session.find(PERMANENT) >= 0 {
-      if !write_session(answer, self.cfg, c.session) {
+      if !self.save_session(answer, c) {
         c.error("the session does not fit in a cookie")
         return error_page(fault(500, "the session does not fit in a cookie"))
       }
@@ -1752,9 +1872,76 @@ impl < S: Application > server.Handler for Server<S> {
     return move answer
   }
 
+  // the 500 of a request that panicked: the handler of the application, on a fresh context
+  fn failure(view self, req: view server.Request, what: view String) -> Response {
+    var app = self.build()
+    var c = match self.begin(app, req, false) {
+      Ok(found) => { move found }
+      Err(_) => { return error_page(fault(500, what)) }
+    }
+    let started = time.monotonic_ns()
+    match app.router.route(req) {
+      Found(found) => { let _ = self.matched(app, c, found.id, found.params) }
+      _ => {}
+    }
+    var answer = self.failed(app, c, fault(500, what))
+    add_security_headers(self.cfg, answer, self.cfg.secure_cookies && c.scheme().eq("https"))
+    self.finish(app, c, answer, started)
+    return move answer
+  }
+}
+
+// a closure lends what it captured, and the request of the server can not be moved into the boundary's thread
+fn request_copy(req: view server.Request) -> server.Request {
+  var headers = List < (String, String) >.new()
+  for i in 0..req.headers.len() { headers.push((req.headers.at(i).0.clone(), req.headers.at(i).1.clone())) }
+  return server.Request {
+    method: req.method.clone(), target: req.target.clone(), path: req.path.clone(), raw_path: req.raw_path.clone(),
+    query: req.query.clone(), minor: req.minor, headers: move headers, body: req.body.clone(), keep_alive: req.keep_alive,
+  }
+}
+
+impl < S: Application > Server<S> {
+  // the errorhandler may panic too: then the plain 500
+  fn broke(view self, req: view server.Request, what: view String) -> Response {
+    print("panic in {req.method} {req.path}: {what}")
+    let shared = self.core.clone()
+    let given = request_copy(req)
+    let said = String.from(what)
+    match recover.catch(move || shared.get().failure(given, said)) {
+      Ok(answer) => { return move answer }
+      Err(info) => {
+        print("panic while answering it: {info.message} at {info.location}")
+        return server.text(500, "Internal Server Error")
+      }
+    }
+  }
+}
+
+impl < S: Application > server.Handler for Server<S> {
+  fn handle(view self, req: view server.Request) -> Response {
+    if !self.core.get().cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
+      var file = server.static_file(req, self.core.get().cfg.static_folder, req.path.slice(8, req.path.len()))
+      add_security_headers(self.core.get().cfg, file, false)
+      return move file
+    }
+    if !trusted(self.core.get().cfg, req) {
+      var refusal = server.text(400, "unknown host")
+      add_security_headers(self.core.get().cfg, refusal, false)
+      return move refusal
+    }
+    if !self.core.get().cfg.catch_panics { return self.core.get().answer(req) }
+    let shared = self.core.clone()
+    let given = request_copy(req)
+    match recover.catch(move || shared.get().answer(given)) {
+      Ok(answer) => { return move answer }
+      Err(info) => { return self.broke(req, "{info.message} at {info.location}") }
+    }
+  }
+
   fn upgrades(view self, req: view server.Request) -> Bool {
     // a browser sends the cookies along when another site opens a socket
-    if !server.same_origin(req) || self.open_sockets.load() >= self.cfg.max_sockets { return false }
+    if !server.same_origin(req) || self.open_sockets.load() >= self.core.get().cfg.max_sockets { return false }
     match self.sockets.route(req) {
       Found(found) => { return true }
       _ => { return false }
@@ -1762,8 +1949,8 @@ impl < S: Application > server.Handler for Server<S> {
   }
 
   fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
-    var app = self.build()
-    var c = match self.begin(app, req) {
+    var app = self.core.get().build()
+    var c = match self.core.get().begin(app, req, true) {
       Ok(found) => { move found }
       Err(problem) => { socket.close(1008, "bad request"); return }
     }
@@ -1776,15 +1963,15 @@ impl < S: Application > server.Handler for Server<S> {
         for i in 0..app.sock_ids.len() {
           if app.sock_ids.at(i) == found.id { which = i }
         }
-        if !self.matched(app, c, found.id, found.params) || which < 0 {
+        if !self.core.get().matched(app, c, found.id, found.params) || which < 0 {
           code = 404
         } else {
-          match self.gate(app, c) {
+          match self.core.get().gate(app, c) {
             Ok(refusal) => {
               match refusal {
                 Some(made) => { code = made.status }
                 None => {
-                  match app.sock_views.at(which)(self.app, c, socket) {
+                  match app.sock_views.at(which)(self.core.get().app, c, socket) {
                     Ok(_) => {}
                     Err(problem) => { code = problem.status }
                   }
@@ -1800,7 +1987,7 @@ impl < S: Application > server.Handler for Server<S> {
     if code != 101 { socket.close(1008, "{code}") }
     let _ = self.open_sockets.add(0 - 1)
     let answer = server.empty(code)
-    self.finish(app, c, answer, started)
+    self.core.get().finish(app, c, answer, started)
   }
 
   fn streams(view self, req: view server.Request) -> Bool {
@@ -1812,8 +1999,8 @@ impl < S: Application > server.Handler for Server<S> {
   }
 
   fn stream(view self, req: view server.Request, out: mut server.Stream) {
-    var app = self.build()
-    var c = match self.begin(app, req) {
+    var app = self.core.get().build()
+    var c = match self.core.get().begin(app, req, true) {
       Ok(found) => { move found }
       Err(problem) => { send_whole(out, error_page(problem)); return }
     }
@@ -1826,11 +2013,11 @@ impl < S: Application > server.Handler for Server<S> {
         for i in 0..app.stream_ids.len() {
           if app.stream_ids.at(i) == found.id { which = i }
         }
-        if !self.matched(app, c, found.id, found.params) || which < 0 {
-          answer = self.failed(app, c, abort(404))
+        if !self.core.get().matched(app, c, found.id, found.params) || which < 0 {
+          answer = self.core.get().failed(app, c, abort(404))
           whole = true
         } else {
-          match self.gate(app, c) {
+          match self.core.get().gate(app, c) {
             Ok(refusal) => {
               match move refusal {
                 Some(made) => {
@@ -1838,12 +2025,12 @@ impl < S: Application > server.Handler for Server<S> {
                   whole = true
                 }
                 None => {
-                  match app.stream_views.at(which)(self.app, c, out) {
+                  match app.stream_views.at(which)(self.core.get().app, c, out) {
                     Ok(_) => {}
                     Err(problem) => {
                       // once the answer has begun it can only be cut short
                       if out.status == 0 {
-                        answer = self.failed(app, c, problem)
+                        answer = self.core.get().failed(app, c, problem)
                         whole = true
                       } else {
                         c.error("stream stopped: {problem.status} {problem.message}")
@@ -1854,14 +2041,14 @@ impl < S: Application > server.Handler for Server<S> {
               }
             }
             Err(problem) => {
-              answer = self.failed(app, c, problem)
+              answer = self.core.get().failed(app, c, problem)
               whole = true
             }
           }
         }
       }
       _ => {
-        answer = self.failed(app, c, abort(404))
+        answer = self.core.get().failed(app, c, abort(404))
         whole = true
       }
     }
@@ -1871,7 +2058,7 @@ impl < S: Application > server.Handler for Server<S> {
     } else {
       send_whole(out, answer)
     }
-    self.finish(app, c, answer, started)
+    self.core.get().finish(app, c, answer, started)
   }
 }
 
@@ -1889,7 +2076,7 @@ pub fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListe
   var limits = server.config()
   limits.max_body = cfg.max_body
   let made = server_for(move app, move cfg)?
-  if made.has_sockets { limits.workers = limits.workers + made.cfg.max_sockets }
+  if made.has_sockets { limits.workers = limits.workers + made.core.get().cfg.max_sockets }
   let _ = server.serve(listener, Shared.new(move made), limits, stop)
   return Ok(true)
 }

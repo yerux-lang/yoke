@@ -92,6 +92,9 @@ map $http_upgrade $connection_upgrade { default upgrade; '' ''; }
 
 ## 5. Data
 
+With `cfg.session_database`, the file must be on a local disk, is opened by one process only, and is backed up with
+the service stopped.
+
 With `yoke_sql`, back up with `db dump FILE` while the service is stopped, and apply new migrations with
 `db upgrade` after an update.
 

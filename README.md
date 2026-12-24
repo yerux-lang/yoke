@@ -2,7 +2,7 @@
 
 **Documentation:** <https://yerux-lang.github.io/yoke/>
 
-A web microframework over `std.http.server`, in the style of Flask. Install Yerux 3.2.7 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 3.4.0 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
 
 [Deploying](docs/DEPLOY.md) · [API](docs/API.txt) · [Stability](docs/STABILITY.md) ·
 [Migrating to 1.0](docs/MIGRATION.md) · [Benchmarks](docs/BENCHMARKS.md) ·
@@ -241,15 +241,40 @@ pub fn create_app(data: yoke_sql.Db) -> Result<state.Flaskr, String> {
 `yoke.Config` is made apart (`from_environment`, `from_env`), so production, development and tests give the
 factory different things. See the [tutorial](docs/tutorial/01-factory.md).
 
+## Panics
+
+A panic in a view or a hook does not take the server down: it is logged and goes to the `errorhandler` of 500 (and
+to the catch-all), on a fresh context, and the teardown hooks run. It is built on `std.recover`, which is
+**experimental**. What to know:
+
+- a `Locked` or `Mutex` held by the code that panicked stays **poisoned**: later requests that use it answer 500
+  until the process is restarted (an `RwLock` is not released, and they would wait);
+- the session is not saved, `after_request` hooks do not run, and `defer` statements are skipped;
+- if the error handler panics too, the answer is a plain 500;
+- streams and WebSockets are not covered; stack overflow and out of memory still end the process;
+- each request runs on a thread of its own with a copy of the request. `cfg.catch_panics = false` (or
+  `YOKE_CATCH_PANICS=false`) turns the boundary off.
+
+## Stored sessions
+
+```
+cfg.session_database = String.from("instance/sessions.db")
+```
+
+keeps the sessions in a `std.sql` file (experimental, Linux) instead of the cookie, which then holds only a signed
+random id. Call `c.session_renew()` when someone signs in. The file is locked by one process at a time, two requests
+of the same session write one after the other and the last wins, and expired sessions are deleted now and then.
+In tests, read the session through a view: `session_transaction` and `session_value` read cookie sessions only.
+
 ## Coverage against Flask
 
 | Area | Covered | Pending |
 |---|---|---|
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters and converters of your own, nested blueprints, `url_value_preprocessor`, `url_defaults`, `OPTIONS`, external URLs, `_anchor` | strict slashes (a final slash is optional), subdomain rules |
-| Views | functions, view classes, error handlers (by status and catch-all, also per blueprint), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
+| Views | functions, view classes, error handlers (by status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
 | Request and response | args, form, files, JSON, headers, cookies, downloads, host, trusted hosts, proxy headers | remote address (not given by the standard server) |
 | Templates | inheritance, include, macros, `call` blocks, filters (and your own), globals, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category | |
-| Sessions and flashing | signed cookie session, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface |
+| Sessions and flashing | signed cookie session, server-side sessions in a `std.sql` file with id renewal, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface, other session backends |
 | Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |
 | Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, reloader, debugger (Yerux is compiled) |
 | Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database with `db` commands, cache, mail, translations | a registry of extensions, installing one from this repository by git |

@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-Needs Yerux 3.2.7 or newer.
+Needs Yerux 3.4.0 or newer.
+
+- A panic in a view or a hook answers 500 through `errorhandler` and the server goes on (`std.recover`,
+  experimental). On by default; `cfg.catch_panics = false` turns it off.
+- `cfg.session_database`: sessions kept in a `std.sql` file, the cookie holding a signed id; `c.session_renew()`.
+- Test client: `set_cookie` and `delete_cookie`.
 
 - Default security headers on every answer (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`),
   kept when a view sets its own, off with `cfg.security_headers = false`.

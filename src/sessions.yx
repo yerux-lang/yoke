@@ -1,0 +1,61 @@
+// sessions: the values of the sessions kept in a `std.sql` file (experimental, like `std.sql`), for applications that
+// set `Config.session_database`. The cookie then holds only a signed, random id. Every value goes as a parameter.
+import std.sql
+
+pub struct Store { db: sql.Database, writes: Int }
+
+fn told<T>(result: Result<T, sql.Error>) -> Result<T, String> {
+  match move result {
+    Ok(value) => { return Ok(move value) }
+    Err(problem) => { return Err("{problem}") }
+  }
+}
+
+/// Opens (or creates) the file; it stays locked for this process while the store lives.
+pub fn open(file: view String) -> Result<Store, String> {
+  var db = told(sql.open(file))?
+  let _ = told(db.execute("CREATE TABLE IF NOT EXISTS yoke_sessions (id TEXT PRIMARY KEY, data TEXT NOT NULL, expires INTEGER NOT NULL)"))?
+  return Ok(Store { db: move db, writes: 0 })
+}
+
+impl Store {
+  /// The data saved under `id`, `None` when there is none or it expired before `now` (seconds).
+  fn load(mut self, id: view String, now: Int) -> Result<Option<String>, String> {
+    var a = sql.args()
+    a.add(sql.text(id))
+    a.add(sql.int(now))
+    let rows = told(self.db.query_with("SELECT data FROM yoke_sessions WHERE id = ? AND expires >= ?", a))?
+    if rows.len() == 0 { return Ok(None) }
+    return Ok(Some(rows.get_text(0, 0)))
+  }
+
+  /// Writes the session `id`; now and then the expired ones are deleted.
+  fn save(mut self, id: view String, data: view String, expires: Int, now: Int) -> Result<Bool, String> {
+    var a = sql.args()
+    a.add(sql.text(data))
+    a.add(sql.int(expires))
+    a.add(sql.text(id))
+    if told(self.db.execute_with("UPDATE yoke_sessions SET data = ?, expires = ? WHERE id = ?", a))? == 0 {
+      var b = sql.args()
+      b.add(sql.text(id))
+      b.add(sql.text(data))
+      b.add(sql.int(expires))
+      let _ = told(self.db.execute_with("INSERT INTO yoke_sessions (id, data, expires) VALUES (?, ?, ?)", b))?
+    }
+    self.writes = self.writes + 1
+    if self.writes >= 64 {
+      self.writes = 0
+      var c = sql.args()
+      c.add(sql.int(now))
+      let _ = told(self.db.execute_with("DELETE FROM yoke_sessions WHERE expires < ?", c))?
+    }
+    return Ok(true)
+  }
+
+  fn delete(mut self, id: view String) -> Result<Bool, String> {
+    var a = sql.args()
+    a.add(sql.text(id))
+    let _ = told(self.db.execute_with("DELETE FROM yoke_sessions WHERE id = ?", a))?
+    return Ok(true)
+  }
+}

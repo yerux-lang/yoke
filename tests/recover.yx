@@ -1,0 +1,142 @@
+// Panics caught by the application, and the sessions kept in a `std.sql` file.
+import yoke
+import testing
+import std.fs
+import std.net
+import std.text
+import std.websocket
+
+struct Site { seen: Shared<Locked<String>> }
+
+fn home(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("home {c.session_get("user").unwrap_or(String.from("nobody"))}"))
+}
+
+fn boom(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let items = List<String>.new()
+  return Ok(yoke.text(items.at(2)))
+}
+
+fn login(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_renew()
+  c.session_set("user", c.arg("name").unwrap_or(String.from("ada")))
+  return Ok(yoke.text("in"))
+}
+
+fn logout(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_clear()
+  return Ok(yoke.text("out"))
+}
+
+fn sorry(self: view Site, c: mut yoke.Context, problem: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  if c.arg("twice").is_some() {
+    let zero = c.body.len()
+    return Ok(yoke.text("{1 / zero}"))
+  }
+  return Ok(yoke.text("sorry about {c.endpoint}"))
+}
+
+fn after_all(self: view Site, c: view yoke.Context, answer: view yoke.Response) {
+  self.seen.get().with(|seen| {
+    seen.push_str("{answer.status};")
+    return 0
+  })
+}
+
+fn left(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let seen = self.seen.get().with(|seen| { return seen.clone() })
+  return Ok(yoke.text(seen))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/", "home", home)
+    app.get("/boom", "boom", boom)
+    app.get("/login", "login", login)
+    app.get("/logout", "logout", logout)
+    app.get("/seen", "seen", left)
+    app.errorhandler(500, sorry)
+    app.teardown_request(after_all)
+  }
+}
+
+fn settings() -> yoke.Config { return yoke.configure("a test secret key of 32 bytes or more") }
+
+fn site() -> Site { return Site { seen: Shared.new(Locked.new(String.new())) } }
+
+test "a panic goes to the errorhandler of 500, teardown runs and the next request is served" {
+  var client = testing.client(site(), settings())
+  for i in 0..3 {
+    let failed = client.get("/boom")
+    assert(failed.status == 500)
+    assert(failed.body.eq("sorry about boom"))
+  }
+  assert(client.get("/").body.eq("home nobody"))
+  assert(text.contains(client.get("/seen").body, "500;500;500;"))
+}
+
+test "a panic in the errorhandler answers the plain 500" {
+  var client = testing.client(site(), settings())
+  let failed = client.get("/boom?twice=1")
+  assert(failed.status == 500)
+  assert(failed.body.eq("Internal Server Error"))
+  assert(client.get("/").status == 200)
+}
+
+test "stored sessions: the cookie holds an id, renewing and clearing forget the old one" {
+  let file = "tests/.sessions.db"
+  let _ = fs.remove_file(file)
+  var cfg = settings()
+  cfg.session_database = String.from(file)
+  var client = testing.client(site(), move cfg)
+  assert(client.get("/login?name=x'%20OR%201=1--").status == 200)
+  assert(client.get("/").body.eq("home x' OR 1=1--"))
+  let first = client.cookie("session").unwrap()
+  assert(!text.contains(first, "OR"))
+  // a panic leaves the stored session as it was
+  assert(client.get("/boom").status == 500)
+  assert(client.get("/").body.eq("home x' OR 1=1--"))
+  // signing in again gives a new id, and the old one is worth nothing
+  assert(client.get("/login?name=bob").status == 200)
+  let second = client.cookie("session").unwrap()
+  assert(!second.eq(first))
+  var headers = List < (String, String) >.new()
+  headers.push((String.from("Cookie"), "session={first}"))
+  client.delete_cookie("session")
+  assert(client.request_with("GET", "/", headers, "", "").body.eq("home nobody"))
+  client.set_cookie("session", second)
+  assert(client.get("/").body.eq("home bob"))
+  assert(client.get("/logout").status == 200)
+  assert(client.cookie("session").is_none())
+  headers = List < (String, String) >.new()
+  headers.push((String.from("Cookie"), "session={second}"))
+  assert(client.request_with("GET", "/", headers, "", "").body.eq("home nobody"))
+  let _ = fs.remove_file(file)
+}
+
+fn ask(port: Int, path: view String) -> String {
+  let address = match net.address("127.0.0.1", port) { Ok(value) => { move value } Err(_) => { return String.new() } }
+  let stream = match net.connect_timeout(address, 2000) { Ok(value) => { move value } Err(_) => { return String.new() } }
+  if net.write(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").is_err() { return String.new() }
+  match net.read(stream, 4096) {
+    Ok(answer) => { return move answer }
+    Err(_) => { return String.new() }
+  }
+}
+
+fn visit(port: Int) -> List<String> {
+  var failed = 0
+  for i in 0..60 {
+    if text.contains(ask(port, "/boom"), " 500 ") { failed = failed + 1 }
+  }
+  var seen = List<String>.new()
+  seen.push("{failed}")
+  seen.push(ask(port, "/"))
+  return move seen
+}
+
+test "a real server answers every panic and goes on serving" {
+  let seen = testing.live(site(), settings(), visit)
+  assert(seen.at(0).eq("60"))
+  assert(text.contains(seen.at(1), "home nobody"))
+}

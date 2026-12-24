@@ -183,6 +183,15 @@ impl < S: yoke.Application > Client<S> {
     return Some(self.cookies.vals.at(at).clone())
   }
 
+  /// Puts a cookie in the client, as if a server had sent it.
+  fn set_cookie(mut self, name: view String, value: view String) {
+    self.cookies.insert(String.from(name), String.from(value))
+  }
+
+  fn delete_cookie(mut self, name: view String) {
+    let _ = self.cookies.remove(String.from(name))
+  }
+
   /// Posts the fields as a form.
   fn post_form(mut self, target: view String, fields: view List < (String, String) >) -> server.Response {
     var body = String.new()

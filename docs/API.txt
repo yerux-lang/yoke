@@ -14,6 +14,7 @@ rooms: fn rooms() -> Rooms
 rooms: struct Rooms
 testing: Client.fn cookie(view self, name: view String) -> Option<String>
 testing: Client.fn delete(mut self, target: view String) -> server.Response
+testing: Client.fn delete_cookie(mut self, name: view String)
 testing: Client.fn follow(mut self, answer: view server.Response) -> server.Response
 testing: Client.fn get(mut self, target: view String) -> server.Response
 testing: Client.fn head(mut self, target: view String) -> server.Response
@@ -27,6 +28,7 @@ testing: Client.fn request(mut self, method: view String, target: view String, c
 testing: Client.fn request_with(mut self, method: view String, target: view String, headers: view List<(String, String)>, content_type: view String, body: view String) -> server.Response
 testing: Client.fn session_transaction(mut self, work: view fn(mut Session))
 testing: Client.fn session_value(view self, key: view String) -> Option<String>
+testing: Client.fn set_cookie(mut self, name: view String, value: view String)
 testing: Session.fn clear(mut self)
 testing: Session.fn get(view self, key: view String) -> Option<String>
 testing: Session.fn pop(mut self, key: view String)
@@ -105,6 +107,7 @@ yoke: Context.fn session_clear(mut self)
 yoke: Context.fn session_get(view self, key: view String) -> Option<String>
 yoke: Context.fn session_permanent(mut self, on: Bool)
 yoke: Context.fn session_pop(mut self, key: view String)
+yoke: Context.fn session_renew(mut self)
 yoke: Context.fn session_set(mut self, key: view String, value: view String)
 yoke: Context.fn set_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort>
 yoke: Context.fn set_g(mut self, name: view String, value: json.Value)
