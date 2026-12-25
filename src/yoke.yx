@@ -179,26 +179,40 @@ pub fn make_response(body: view String, code: Int, content_type: Text) -> Respon
 
 /// What a view returns instead of an answer: an HTTP error, or a redirect from a helper (`?` carries it out).
 /// A way out of a request with a status. `message` goes into the page; `detail` is only for the log.
-pub struct Abort { status: Int, message: String, location: String, body: String, detail: String }
+pub struct Abort { status: Int, message: String, location: String, body: String, detail: String, class: String }
 
-pub fn abort(code: Int) -> Abort { return Abort { status: code, message: String.new(), location: String.new(), body: String.new(), detail: String.new() } }
+pub fn abort(code: Int) -> Abort { return Abort { status: code, message: String.new(), location: String.new(), body: String.new(), detail: String.new(), class: String.new() } }
 
 pub fn abort_with(code: Int, message: view String) -> Abort {
-  return Abort { status: code, message: String.from(message), location: String.new(), body: String.new(), detail: String.new() }
+  return Abort { status: code, message: String.from(message), location: String.new(), body: String.new(), detail: String.new(), class: String.new() }
 }
 
+/// An error of a class of the application's own ("payment", "quota"), answered by the handler registered for that
+/// class with `errorhandler_for`, else like `abort_with(code, message)`.
+pub fn abort_class(class: view String, code: Int, message: view String) -> Abort {
+  var a = abort_with(code, message)
+  a.class = String.from(class)
+  return move a
+}
+
+/// The class given to `abort_class`, "" for every other error.
+pub fn error_class(a: view Abort) -> String { return a.class.clone() }
+
+/// The message given with the error, "" when there is none.
+pub fn error_message(a: view Abort) -> String { return a.message.clone() }
+
 pub fn redirect_instead(location: view String) -> Abort {
-  return Abort { status: 302, message: String.new(), location: String.from(location), body: String.new(), detail: String.new() }
+  return Abort { status: 302, message: String.new(), location: String.from(location), body: String.new(), detail: String.new(), class: String.new() }
 }
 
 /// Stop with a JSON answer, as Flask's `abort(jsonify(..), code)`. Error handlers are not asked.
 // an error of the framework or its host: the visitor sees the reason of the status and the log has the detail
 fn fault(code: Int, detail: view String) -> Abort {
-  return Abort { status: code, message: String.new(), location: String.new(), body: String.new(), detail: String.from(detail) }
+  return Abort { status: code, message: String.new(), location: String.new(), body: String.new(), detail: String.from(detail), class: String.new() }
 }
 
 pub fn abort_json(code: Int, value: view json.Value) -> Abort {
-  return Abort { status: code, message: String.new(), location: String.new(), body: json.to_string(value), detail: String.new() }
+  return Abort { status: code, message: String.new(), location: String.new(), body: json.to_string(value), detail: String.new(), class: String.new() }
 }
 
 fn error_page(a: view Abort) -> Response {
@@ -441,6 +455,8 @@ pub struct App<S> {
   sock_patterns: List<String>,
   sock_views: List<fn(view S, mut Context, mut websocket.Socket) -> Result<Bool, Abort>>,
   error_codes: List<Int>,
+  /// the class each handler answers, "" for a handler by status
+  error_classes: List<String>,
   error_views: List<fn(view S, mut Context, view Abort) -> Result<Response,
   Abort>>,
   prefix: String,
@@ -511,7 +527,7 @@ fn new_app<S>() -> App<S> {
     sock_ids: List<Int>.new(),
     sock_patterns: List<String>.new(),
     sock_views: List<fn(view S, mut Context, mut websocket.Socket) -> Result<Bool, Abort>>.new(),
-    error_codes: List<Int>.new(),
+    error_codes: List<Int>.new(), error_classes: List<String>.new(),
     error_views: List<fn(view S, mut Context, view Abort) -> Result<Response, Abort>>.new(),
     prefix: String.new(),
     name: String.new(),
@@ -761,13 +777,32 @@ impl < S > App<S> {
   /// The page of an error status.
   fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
     self.error_scopes.push(String.new())
+    self.error_classes.push(String.new())
     self.error_codes.push(code)
+    self.error_views.push(move view_fn)
+  }
+
+  /// The page of the errors of one class, made with `abort_class`, as Flask's `errorhandler(SomeError)`. It wins
+  /// over the handler of the status.
+  fn errorhandler_for(mut self, class: view String, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
+    self.error_scopes.push(String.new())
+    self.error_classes.push(String.from(class))
+    self.error_codes.push(0)
+    self.error_views.push(move view_fn)
+  }
+
+  /// `errorhandler_for` for the views of the blueprint being registered.
+  fn blueprint_errorhandler_for(mut self, class: view String, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
+    self.error_scopes.push(self.name.clone())
+    self.error_classes.push(String.from(class))
+    self.error_codes.push(0)
     self.error_views.push(move view_fn)
   }
 
   /// `errorhandler(Exception)`: the page of every error status that has no handler of its own.
   fn any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
     self.error_scopes.push(String.new())
+    self.error_classes.push(String.new())
     self.error_codes.push(0)
     self.error_views.push(move view_fn)
   }
@@ -775,6 +810,7 @@ impl < S > App<S> {
   /// `any_errorhandler` for one blueprint; the closest blueprint wins, and in one the handler of the status.
   fn blueprint_any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
     self.error_scopes.push(self.name.clone())
+    self.error_classes.push(String.new())
     self.error_codes.push(0)
     self.error_views.push(move view_fn)
   }
@@ -783,6 +819,7 @@ impl < S > App<S> {
   /// over the application. A URL that matches no route belongs to the application.
   fn blueprint_errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
     self.error_scopes.push(self.name.clone())
+    self.error_classes.push(String.new())
     self.error_codes.push(code)
     self.error_views.push(move view_fn)
   }
@@ -853,6 +890,22 @@ fn or_empty(found: Option<String>) -> String {
 impl Context {
   /// A setting of the application (`Config.set`).
   fn setting(view self, name: view String) -> Option<String> { return first(self.settings, name) }
+
+  /// The address of the client, "" when it is not known (a test client). With `trust_proxy`, the last address of
+  /// `X-Forwarded-For`, the one the proxy in front added.
+  fn remote_addr(view self) -> String {
+    if self.trust_proxy {
+      match self.header("x-forwarded-for") {
+        Some(list) => {
+          let hops = list.split(",")
+          let last = hops.at(hops.len() - 1).trim()
+          if !last.is_empty() { return String.from(last) }
+        }
+        None => {}
+      }
+    }
+    return or_empty(self.header(":remote-addr"))
+  }
 
   /// The host the client asked for, with its port when it sent one; with `trust_proxy`, what the proxy says.
   fn host(view self) -> String {
@@ -1630,9 +1683,12 @@ impl < S: Application > Core<S> {
     for k in 0..found.len() {
       let i = found.at(k)
       let code = app.error_codes.at(i)
-      if code != a.status && code != 0 { continue }
-      var rank = depth_of(app.error_scopes.at(i)) * 2
+      let named = !app.error_classes.at(i).is_empty()
+      if named && !a.class.eq(app.error_classes.at(i)) { continue }
+      if !named && code != a.status && code != 0 { continue }
+      var rank = depth_of(app.error_scopes.at(i)) * 3
       if code == a.status { rank = rank + 1 }
+      if named { rank = rank + 2 }
       if rank > best {
         chosen = i
         best = rank

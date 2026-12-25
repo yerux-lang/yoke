@@ -227,6 +227,12 @@ let _ = cli.load_env(".env")?
 A trailing slash in a path is optional: `/docs` and `/docs/` are the same route. `app.any_errorhandler` takes
 every error without a handler of its own, and `blueprint_any_errorhandler` does it for one blueprint.
 
+Errors of your own classes, as `errorhandler(PaymentError)`: a view returns
+`yoke.abort_class("payment", 402, "card refused")` and `app.errorhandler_for("payment", view)` (or
+`blueprint_errorhandler_for`) answers it, before any handler of the status. `yoke.error_class` and
+`yoke.error_message` read the error. `c.remote_addr()` is the address of the client; with `trust_proxy`, the one the
+proxy added to `X-Forwarded-For`.
+
 ## Application factory
 
 An application is a value, so a factory is a function that makes it from what it depends on:
@@ -271,8 +277,8 @@ In tests, read the session through a view: `session_transaction` and `session_va
 | Area | Covered | Pending |
 |---|---|---|
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters and converters of your own, nested blueprints, `url_value_preprocessor`, `url_defaults`, `OPTIONS`, external URLs, `_anchor` | strict slashes (a final slash is optional), subdomain rules |
-| Views | functions, view classes, error handlers (by status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
-| Request and response | args, form, files, JSON, headers, cookies, downloads, host, trusted hosts, proxy headers | remote address (not given by the standard server) |
+| Views | functions, view classes, error handlers (by class, status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
+| Request and response | args, form, files, JSON, headers, cookies, downloads, host, trusted hosts, proxy headers, remote address | |
 | Templates | inheritance, include, macros, `call` blocks, filters (and your own), globals, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category | |
 | Sessions and flashing | signed cookie session, server-side sessions in a `std.sql` file with id renewal, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface, other session backends |
 | Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |

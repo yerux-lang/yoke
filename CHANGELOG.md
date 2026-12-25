@@ -4,6 +4,8 @@
 
 Needs Yerux 3.4.0 or newer.
 
+- `abort_class`, `errorhandler_for` and `blueprint_errorhandler_for`: handlers by class of error.
+- `c.remote_addr()`.
 - A panic in a view or a hook answers 500 through `errorhandler` and the server goes on (`std.recover`,
   experimental). On by default; `cfg.catch_panics = false` turns it off.
 - `cfg.session_database`: sessions kept in a `std.sql` file, the cookie holding a signed id; `c.session_renew()`.

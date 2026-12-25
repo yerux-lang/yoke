@@ -48,12 +48,14 @@ yoke: App.fn before_request(mut self, hook: fn(view S, mut Context) -> Result<Op
 yoke: App.fn blueprint_any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
 yoke: App.fn blueprint_context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>))
 yoke: App.fn blueprint_errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
+yoke: App.fn blueprint_errorhandler_for(mut self, class: view String, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
 yoke: App.fn connect(mut self, name: view String, receiver: fn(view S, view Context, view Event))
 yoke: App.fn context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>))
 yoke: App.fn converter(mut self, name: view String, accepts: fn(view String) -> Bool)
 yoke: App.fn csrf_exempt(mut self, name: view String)
 yoke: App.fn delete(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
 yoke: App.fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
+yoke: App.fn errorhandler_for(mut self, class: view String, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
 yoke: App.fn get(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
 yoke: App.fn log_sink(mut self, sink: fn(view S, view LogRecord))
 yoke: App.fn patch(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
@@ -99,6 +101,7 @@ yoke: Context.fn is_json(view self) -> Bool
 yoke: Context.fn json_body(view self) -> Result<json.Value, Abort>
 yoke: Context.fn log_at(mut self, level: view String, message: view String)
 yoke: Context.fn redirect_to(view self, endpoint: view String) -> Result<Response, Abort>
+yoke: Context.fn remote_addr(view self) -> String
 yoke: Context.fn render(mut self, name: view String, data: json.Value) -> Result<Response, Abort>
 yoke: Context.fn render_string(mut self, source: view String, data: json.Value) -> Result<Response, Abort>
 yoke: Context.fn scheme(view self) -> String
@@ -134,9 +137,12 @@ yoke: const REQUEST_FINISHED: Text
 yoke: const REQUEST_STARTED: Text
 yoke: const TEMPLATE_RENDERED: Text
 yoke: fn abort(code: Int) -> Abort
+yoke: fn abort_class(class: view String, code: Int, message: view String) -> Abort
 yoke: fn abort_json(code: Int, value: view json.Value) -> Abort
 yoke: fn abort_with(code: Int, message: view String) -> Abort
 yoke: fn configure(secret_key: view String) -> Config
+yoke: fn error_class(a: view Abort) -> String
+yoke: fn error_message(a: view Abort) -> String
 yoke: fn escape(s: view String) -> String
 yoke: fn header(answer: mut Response, name: view String, value: view String)
 yoke: fn html(body: view String) -> Response

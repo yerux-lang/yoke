@@ -1,0 +1,79 @@
+// Errors of the application's own classes, and the address of the client.
+import yoke
+import testing
+import std.net
+
+struct Shop { open: Bool }
+
+fn pay(self: view Shop, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.abort_class("payment", 402, "card refused"))
+}
+
+fn quota(self: view Shop, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.abort_class("quota", 429, "too many"))
+}
+
+fn plain(self: view Shop, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.abort_with(402, "no class"))
+}
+
+fn who(self: view Shop, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("from {c.remote_addr()}"))
+}
+
+fn refused(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("class {yoke.error_class(e)}: {yoke.error_message(e)}"))
+}
+
+fn by_status(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("status handler"))
+}
+
+fn inner(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("blueprint handler"))
+}
+
+fn admin(app: mut yoke.App<Shop>) {
+  app.get("/pay", "pay", pay)
+  app.blueprint_errorhandler_for("payment", inner)
+}
+
+impl yoke.Application for Shop {
+  fn setup(view self, app: mut yoke.App<Shop>) {
+    app.get("/pay", "pay", pay)
+    app.get("/quota", "quota", quota)
+    app.get("/plain", "plain", plain)
+    app.get("/who", "who", who)
+    app.errorhandler(402, by_status)
+    app.errorhandler_for("payment", refused)
+    app.register_blueprint("/admin", "admin", admin)
+  }
+}
+
+test "the handler of the class wins over the one of the status" {
+  var client = testing.client(Shop { open: true }, yoke.configure("a test key that is long enough, 32+"))
+  let paid = client.get("/pay")
+  assert_eq(paid.status, 402)
+  assert_eq(paid.body, "class payment: card refused")
+  assert_eq(client.get("/plain").body, "status handler")
+}
+
+test "a class without a handler is an ordinary error, and a blueprint has its own" {
+  var client = testing.client(Shop { open: true }, yoke.configure("a test key that is long enough, 32+"))
+  let limited = client.get("/quota")
+  assert_eq(limited.status, 429)
+  assert(limited.body.contains("too many"))
+  assert_eq(client.get("/admin/pay").body, "blueprint handler")
+}
+
+test "the address of the client, from the proxy only when it is trusted" {
+  var cfg = yoke.configure("a test key that is long enough, 32+")
+  var client = testing.client(Shop { open: true }, move cfg)
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("X-Forwarded-For"), String.from("198.51.100.1, 203.0.113.7")))
+  assert_eq(client.request_with("GET", "/who", headers, "", "").body, "from ")
+  var proxied = yoke.configure("a test key that is long enough, 32+")
+  proxied.trust_proxy = true
+  var behind = testing.client(Shop { open: true }, move proxied)
+  assert_eq(behind.request_with("GET", "/who", headers, "", "").body, "from 203.0.113.7")
+}
