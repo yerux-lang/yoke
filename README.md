@@ -2,7 +2,7 @@
 
 **Documentation:** <https://yerux-lang.github.io/yoke/>
 
-A web microframework over `std.http.server`, in the style of Flask. Install Yerux 3.4.0 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 3.5.0 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
 
 [Deploying](docs/DEPLOY.md) · [API](docs/API.txt) · [Stability](docs/STABILITY.md) ·
 [Migrating to 1.0](docs/MIGRATION.md) · [Benchmarks](docs/BENCHMARKS.md) ·
