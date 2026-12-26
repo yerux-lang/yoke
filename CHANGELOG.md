@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
-Needs Yerux 3.4.0 or newer.
+Production server controls, panic handling, stored sessions and more of the Flask surface. Needs Yerux 3.5.0 or
+newer.
 
 - Production server settings: `workers`, `queue`, `read_timeout_ms`, `write_timeout_ms`, `idle_timeout_ms`.
 - `yoke.stop_handle()` and `yoke.run_until`: stop the server in order from the program, on every platform.
@@ -14,7 +15,6 @@ Needs Yerux 3.4.0 or newer.
   experimental). On by default; `cfg.catch_panics = false` turns it off.
 - `cfg.session_database`: sessions kept in a `std.sql` file, the cookie holding a signed id; `c.session_renew()`.
 - Test client: `set_cookie` and `delete_cookie`.
-
 - Default security headers on every answer (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`),
   kept when a view sets its own, off with `cfg.security_headers = false`.
 - Templates: whole-number arithmetic, the filters `replace`, `truncate`, `urlencode`, `striptags`, `int`, `abs`,
@@ -27,6 +27,19 @@ Needs Yerux 3.4.0 or newer.
   the answers to untrusted hosts and bad requests carry the security headers; `Strict-Transport-Security` when
   `secure_cookies` is on and the request came over HTTPS (through a trusted proxy).
 - Test client: `head`, `options`, `post_multipart` and `testing.json_body`.
+- Documentation website built from `docs/`.
+
+### Check when updating
+
+- Every answer now carries `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` unless it set its own.
+- A panic in a view or a hook now answers 500 instead of dropping the connection.
+
+### Experimental and limits
+
+- Experimental underneath: catching panics (`std.recover`) and `cfg.session_database` (`std.sql`, Linux, one process).
+- No TLS or HTTP/2: put a proxy in front. One process.
+- With Yerux 3.5.0 and 3.6.0, a connection still waiting for a worker when the server stops is closed unanswered.
+- `yoke.shutdown` is for Linux and macOS; on macOS it needs Yerux 3.6.0, and it was only compiled there, never run. It is not available on Windows.
 
 ## 1.0.0
 

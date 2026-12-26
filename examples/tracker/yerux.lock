@@ -17,14 +17,14 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../.."
 dependencies = []
 
 [[package]]
 name = "yoke_babel"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../../extensions/yoke_babel"
 dependencies = [
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "yoke_caching"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../../extensions/yoke_caching"
 dependencies = [
@@ -44,28 +44,28 @@ dependencies = [
 
 [[package]]
 name = "yoke_cors"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../../extensions/yoke_cors"
 dependencies = ["yoke"]
 
 [[package]]
 name = "yoke_limiter"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../../extensions/yoke_limiter"
 dependencies = ["yoke"]
 
 [[package]]
 name = "yoke_login"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../../extensions/yoke_login"
 dependencies = ["yoke"]
 
 [[package]]
 name = "yoke_mail"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../../extensions/yoke_mail"
 dependencies = [
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "yoke_sql"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../../extensions/yoke_sql"
 dependencies = [
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "yoke_wtf"
-version = "1.0.0"
+version = "1.1.0"
 kind = "path"
 source = "../../extensions/yoke_wtf"
 dependencies = ["yoke"]
