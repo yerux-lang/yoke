@@ -1,4 +1,7 @@
-// SIGTERM and SIGINT as a request to stop, with sigtimedwait(2): Linux only.
+// Optional: `import yoke.shutdown` to stop the server on SIGTERM or SIGINT. It links the system library, so a program
+// that imports it builds for Linux and macOS only; `import yoke` alone links nothing and builds everywhere.
+import yoke
+import std.fs
 import std.http.server
 import std.io
 
@@ -9,72 +12,96 @@ extern "C" {
   fn free(memory: Ptr<UInt8>)
   fn sigemptyset(set: Ptr<UInt8>) -> Int32
   fn sigaddset(set: Ptr<UInt8>, number: Int32) -> Int32
+  fn sigismember(set: Ptr<UInt8>, number: Int32) -> Int32
+  fn sigpending(set: Ptr<UInt8>) -> Int32
+  fn sigwait(set: Ptr<UInt8>, number: Ptr<UInt8>) -> Int32
   fn pthread_sigmask(how: Int32, set: Ptr<UInt8>, old: Ptr<UInt8>) -> Int32
-  fn sigtimedwait(set: Ptr<UInt8>, info: Ptr<UInt8>, limit: Ptr<Int>) -> Int32
 }
 
-const BLOCK: Int = 0
-const UNBLOCK: Int = 1
-const INTERRUPT: Int = 2
-const TERMINATE: Int = 15
-/// bytes of a sigset_t
-const SET_SIZE: Int = 128
+// SIG_BLOCK and SIG_UNBLOCK are 0 and 1 on Linux, 1 and 2 on macOS
+fn how(block: Bool) -> Int {
+  let base = if fs.exists("/System/Library/CoreServices") { 1 } else { 0 }
+  return if block { base } else { base + 1 }
+}
 
-fn mask(how: Int) -> Bool {
+fn mask(block: Bool) -> Bool {
+  let action = how(block)
   var done = false
   unsafe {
+    // room for a sigset_t of either system
     let set = malloc(128)
     let _ = sigemptyset(set)
     let _ = sigaddset(set, 2)
     let _ = sigaddset(set, 15)
     let none = Ptr<UInt8>.from_addr(0)
-    done = pthread_sigmask(how.to_int32(), set, none) == 0
+    done = pthread_sigmask(action.to_int32(), set, none) == 0
     free(set)
   }
   return done
 }
 
-/// Keep SIGTERM and SIGINT pending instead of ending the process. Threads started afterwards inherit this, so
-/// call it before the server starts its workers; a thread the program started earlier still dies of them.
-pub fn hold() -> Bool { return mask(0) }
-
-/// Back to the usual effect of the two signals on this thread.
-pub fn release() -> Bool { return mask(1) }
-
-// the number of the signal that arrived within a tenth of a second, or 0
-fn next() -> Int {
+// take SIGINT or SIGTERM if one is waiting: its number, or 0
+fn take() -> Int {
   var found = 0
   unsafe {
-    let set = malloc(128)
-    let _ = sigemptyset(set)
-    let _ = sigaddset(set, 2)
-    let _ = sigaddset(set, 15)
-    // struct timespec: seconds, nanoseconds
-    let raw = malloc(16)
-    let limit = Ptr<Int>.from_addr(raw.addr())
-    limit.write(0)
-    limit.add(1).write(100000000)
-    let none = Ptr<UInt8>.from_addr(0)
-    let number = sigtimedwait(set, none, limit)
-    if number == 2 { found = 2 }
-    if number == 15 { found = 15 }
-    free(raw)
-    free(set)
+    let waiting = malloc(128)
+    let _ = sigemptyset(waiting)
+    let _ = sigpending(waiting)
+    if sigismember(waiting, 2) == 1 { found = 2 }
+    if sigismember(waiting, 15) == 1 { found = 15 }
+    if found != 0 {
+      let one = malloc(128)
+      let _ = sigemptyset(one)
+      let _ = sigaddset(one, found.to_int32())
+      let number = malloc(8)
+      let _ = sigwait(one, number)
+      free(number)
+      free(one)
+    }
+    free(waiting)
   }
   return found
 }
 
-/// Until `done` is requested: the first of the two signals requests `stop`, and a second one ends the process at
-/// once, for a shutdown that takes too long.
-pub fn watch(stop: server.Stop, done: server.Stop) -> Int {
+// until `done`: the first signal requests `stop`, a second one ends the process at once
+fn watch(stop: server.Stop, done: server.Stop) -> Int {
   var seen = 0
   while !done.requested() {
-    let number = next()
-    if number == 0 { continue }
+    let number = take()
+    if number == 0 {
+      io.sleep_ms(100)
+      continue
+    }
     seen = seen + 1
     if seen > 1 { io.exit(128 + number) }
     print(" * Stopping: finishing the requests in progress")
     stop.request()
   }
   return seen
+}
+
+/// `yoke.run` that also stops in order on SIGTERM or SIGINT.
+pub fn run<S: yoke.Application>(app: S, cfg: yoke.Config, port: Int) -> Int {
+  return run_at(move app, move cfg, "127.0.0.1", port)
+}
+
+/// `yoke.run_at` that also stops in order on SIGTERM or SIGINT: no more connections are accepted, the requests in
+/// progress are answered and the exit code is returned. A second signal ends the process at once. Threads the
+/// program started before this call do not hold the signals, and would still die of them.
+pub fn run_at<S: yoke.Application>(app: S, cfg: yoke.Config, host: view String, port: Int) -> Int {
+  // before any worker starts, so that they all inherit it
+  if !mask(true) { print("cannot hold SIGTERM"); return 1 }
+  let stop = server.stop_handle()
+  let done = server.stop_handle()
+  var code = 0
+  scope {
+    let request = stop.share()
+    let finished = done.share()
+    let watcher = spawn move || watch(move request, move finished)
+    code = yoke.run_until(move app, move cfg, host, port, stop.share())
+    done.request()
+    let _ = watcher.join()
+  }
+  let _ = mask(false)
+  return code
 }

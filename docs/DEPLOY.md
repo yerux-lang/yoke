@@ -57,11 +57,29 @@ One process serves with a fixed set of threads. The settings, as fields of `Conf
 At most about `workers * (1 + queue)` connections are accepted at once; the rest wait, unaccepted, in the system's
 backlog. A route table with WebSocket routes adds `max_sockets` threads.
 
-`run`, `run_at` and `cli.dispatch`'s `run` stop in order on SIGTERM or SIGINT: no more connections are accepted,
-the requests in progress are answered, and the program exits with 0. A second signal ends it at
-once. This is Linux only. With Yerux 3.5.0, a connection still waiting for a free worker when the signal arrives
-is closed unanswered, even if its request had arrived; the proxy sees a failed request. A thread your program starts before `run` does not hold the signals and would still die
-of them; start it from a view or a hook instead. `serve_on` leaves signals alone: request its `Stop` yourself.
+### Stopping in order
+
+On every platform, `yoke.stop_handle()` gives a flag: pass a `share()` of it to `yoke.run_until` (or `serve_on`)
+and call `request()` from a view or a thread of yours. No more connections are accepted, the requests in progress are
+answered and `run_until` returns 0.
+
+To stop on SIGTERM or SIGINT, as systemd does, import the optional module and run with it:
+
+```
+import yoke
+import yoke.shutdown
+
+env.exit(shutdown.run(Site {}, move cfg, 5000))
+```
+
+`shutdown.run` and `shutdown.run_at` exit with 0 after the requests in progress; a second signal ends the process at
+once. The module links the system library, so a program that imports it builds for Linux and macOS (macOS needs Yerux
+3.6.0 and has not been run), not for Windows. `import yoke` alone links nothing. `cli.dispatch`'s `run` and
+`yoke.run` leave the signals alone: SIGTERM ends them at once. A thread your program starts before `shutdown.run`
+does not hold the signals and would still die of them.
+
+With Yerux 3.5.0, a connection still waiting for a free worker when the server stops is closed unanswered, even if
+its request had arrived; the proxy sees a failed request.
 
 There is one process. For more than one, run several services on different ports and let the proxy balance them;
 keep sessions in the cookie then, because a `session_database` file has one owner.
@@ -79,8 +97,6 @@ WorkingDirectory=/srv/myapp
 EnvironmentFile=/etc/myapp.env
 ExecStart=/srv/myapp/myapp run --port 5000
 Restart=on-failure
-# SIGTERM is the default; give slow requests time to finish
-TimeoutStopSec=30
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/srv/myapp
@@ -89,6 +105,9 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 ```
+
+To let requests finish on `systemctl stop`, make `ExecStart` run a program that serves with `shutdown.run` (above) and
+add `TimeoutStopSec=30`.
 
 ## 4. nginx and TLS
 

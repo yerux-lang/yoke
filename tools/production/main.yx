@@ -1,5 +1,6 @@
 // The server tools/shutdown_check.sh starts.
 import yoke
+import yoke.shutdown
 import std.env
 import std.io
 
@@ -24,5 +25,5 @@ fn main() {
   }
   var port = 0
   if !env.get("PORT").unwrap_or(String.new()).parse_int(port) { env.exit(2) }
-  env.exit(yoke.run(Site {}, move cfg, port))
+  env.exit(shutdown.run(Site {}, move cfg, port))
 }

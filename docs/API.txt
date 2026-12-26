@@ -12,9 +12,8 @@ rooms: Rooms.fn size(view self, room: view String) -> Int
 rooms: Rooms.fn take(view self, id: Int) -> List<String>
 rooms: fn rooms() -> Rooms
 rooms: struct Rooms
-shutdown: fn hold() -> Bool
-shutdown: fn release() -> Bool
-shutdown: fn watch(stop: server.Stop, done: server.Stop) -> Int
+shutdown: fn run<S: yoke.Application>(app: S, cfg: yoke.Config, port: Int) -> Int
+shutdown: fn run_at<S: yoke.Application>(app: S, cfg: yoke.Config, host: view String, port: Int) -> Int
 testing: Client.fn cookie(view self, name: view String) -> Option<String>
 testing: Client.fn delete(mut self, target: view String) -> server.Response
 testing: Client.fn delete_cookie(mut self, name: view String)
@@ -161,12 +160,14 @@ yoke: fn redirect_with(location: view String, code: Int) -> Response
 yoke: fn route_list<S: Application>(app: view S) -> List<String>
 yoke: fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int
 yoke: fn run_at<S: Application>(app: S, cfg: Config, host: view String, port: Int) -> Int
+yoke: fn run_until<S: Application>(app: S, cfg: Config, host: view String, port: Int, stop: server.Stop) -> Int
 yoke: fn save_upload(part: view server.Part, directory: view String, max_bytes: Int) -> Result<String, Abort>
 yoke: fn seal_session(values: view Map<String, String>, cfg: view Config) -> String
 yoke: fn secure_filename(name: view String) -> String
 yoke: fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListener, stop: server.Stop) -> Result<Bool, String>
 yoke: fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String>
 yoke: fn status(code: Int, answer: Response) -> Response
+yoke: fn stop_handle() -> server.Stop
 yoke: fn text(body: view String) -> Response
 yoke: struct Abort
 yoke: struct App

@@ -19,5 +19,7 @@ for manifest in examples/*/yerux.toml; do
   )
 done
 (cd bench && yerux build src/main.yx -o "$(mktemp -d)/bench")
+# without the optional yoke.shutdown, a server builds for Windows
+tools/portable_check.sh
 # a real server: timeouts, the worker limit and SIGTERM
 tools/shutdown_check.sh

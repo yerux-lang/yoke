@@ -25,7 +25,6 @@ import std.net
 import std.path
 import std.recover
 import sessions
-import shutdown
 import std.time
 import std.websocket
 import template
@@ -2169,38 +2168,33 @@ pub fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListe
   return Ok(true)
 }
 
-/// Serves on 127.0.0.1 until SIGTERM or SIGINT: it then stops accepting, finishes the requests in progress and
-/// returns the exit code. A second signal ends the process at once. Connections still waiting for a worker are
-/// closed (`std.http.server` of Yerux 3.5.0).
+/// Serves on 127.0.0.1 until the process is stopped; the exit code.
 pub fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int {
   return run_at(move app, move cfg, "127.0.0.1", port)
 }
 
 /// `run` on another address, such as "0.0.0.0": put a proxy with TLS in front of anything but the loopback.
 pub fn run_at<S: Application>(app: S, cfg: Config, host: view String, port: Int) -> Int {
+  return run_until(move app, move cfg, host, port, server.stop_handle())
+}
+
+/// A flag that stops `run_until` or `serve_on`: keep a `share()` of it where the request to stop will come from
+/// (a view, a thread of yours) and call `request()`.
+pub fn stop_handle() -> server.Stop { return server.stop_handle() }
+
+/// `run_at` until `stop` is requested, on every platform. No more connections are then accepted and the requests in
+/// progress are answered. Connections still waiting for a worker are closed (`std.http.server` of Yerux 3.5.0).
+/// To stop on SIGTERM, on Linux and macOS, use `yoke.shutdown`.
+pub fn run_until<S: Application>(app: S, cfg: Config, host: view String, port: Int, stop: server.Stop) -> Int {
   if port < 1 || port > 65535 { print("bad port"); return 2 }
   let address = net.SocketAddr { ip: host.clone(), port: port }
   let listener = match net.listen(address) {
     Ok(value) => { move value }
     Err(problem) => { print(problem.message); return 1 }
   }
-  // before any worker starts, so that they all inherit it
-  if !shutdown.hold() { print("cannot hold SIGTERM"); return 1 }
   print(" * Running on http://{host}:{port}")
-  let stop = server.stop_handle()
-  let done = server.stop_handle()
-  var code = 0
-  scope {
-    let request = stop.share()
-    let finished = done.share()
-    let watcher = spawn move || shutdown.watch(move request, move finished)
-    match serve_on(move app, move cfg, listener, stop.share()) {
-      Ok(_) => {}
-      Err(problem) => { print(problem); code = 2 }
-    }
-    done.request()
-    let _ = watcher.join()
+  match serve_on(move app, move cfg, listener, move stop) {
+    Ok(_) => { return 0 }
+    Err(problem) => { print(problem); return 2 }
   }
-  let _ = shutdown.release()
-  return code
 }

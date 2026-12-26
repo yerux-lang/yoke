@@ -1,0 +1,51 @@
+// A server stopped by the program itself: no signal, so this holds on every platform.
+import yoke
+import std.http.server
+import std.net
+
+struct Site { stop: server.Stop }
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) { app.get("/stop", "stop", leave) }
+}
+
+fn leave(site: view Site, _request: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  site.stop.request()
+  return Ok(yoke.text("stopping"))
+}
+
+fn ask(port: Int) -> String {
+  var answer = String.new()
+  match net.connect(net.SocketAddr { ip: String.from("127.0.0.1"), port: port }) {
+    Ok(stream) => {
+      let request = "GET /stop HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+      let _ = net.write(stream, request)
+      var scratch = [0u8; 512]
+      while true {
+        match net.read_into(stream, scratch[..]) {
+          Ok(n) => {
+            if n == 0 { break }
+            for i in 0..n { answer.push_byte(scratch[i].to_int()) }
+          }
+          Err(_) => { break }
+        }
+      }
+    }
+    Err(problem) => { panic(problem.message) }
+  }
+  return move answer
+}
+
+test "a view asks the server to stop, is answered, and serve_on returns" {
+  let listener = net.listen(net.SocketAddr { ip: String.from("127.0.0.1"), port: 0 }).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let flag = yoke.stop_handle()
+  let site = Site { stop: flag.share() }
+  var answer = String.new()
+  scope {
+    let client = spawn move || ask(port)
+    assert(yoke.serve_on(move site, yoke.configure("only for this test, not a real key!!"), listener, flag.share()).is_ok())
+    answer = client.join().unwrap()
+  }
+  assert(answer.starts_with("HTTP/1.1 200") && answer.ends_with("stopping"))
+}

@@ -1,0 +1,21 @@
+// What tools/portable_check.sh builds for Windows: `import yoke` must not link a library of one system.
+import yoke
+import std.env
+import std.http.server
+
+struct Site { stop: server.Stop }
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) { app.get("/stop", "stop", stop) }
+}
+
+fn stop(site: view Site, _request: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  site.stop.request()
+  return Ok(yoke.text("stopping"))
+}
+
+fn main() {
+  let flag = yoke.stop_handle()
+  let site = Site { stop: flag.share() }
+  env.exit(yoke.run_until(move site, yoke.configure("only for the build check, not a real key"), "127.0.0.1", 5000, move flag))
+}
