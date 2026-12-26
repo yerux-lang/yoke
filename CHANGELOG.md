@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.1.1
+
+Security fix: `trusted_hosts` was not applied to static files nor to WebSocket upgrades. Upgrade if you set `trusted_hosts`.
+
 - Fixed: `trusted_hosts` now applies to files under `/static/` and to WebSocket upgrades too; an untrusted `Host`
   gets 400. Before, both were answered whatever the `Host` said.
 - Tests for static files, the 413 of `max_body`, commands of the application, CSRF, `url_value_preprocessor` and
