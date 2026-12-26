@@ -40,6 +40,32 @@ sudo chmod 600 /etc/myapp.env
 
 `YOKE_*` variables override the settings, and `YOKE_APP_<NAME>` sets one of your own.
 
+## Workers, limits and shutdown
+
+One process serves with a fixed set of threads. The settings, as fields of `Config`, keys of `[yoke]` in TOML or
+`YOKE_*` variables:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `workers` | 4 | threads that serve requests, 1 to 256; each serves one connection at a time |
+| `queue` | 16 | connections that may wait, for each worker |
+| `read_timeout_ms` | 5000 | longest wait for more of a request, then 408 |
+| `write_timeout_ms` | 5000 | longest wait for the client to take more of an answer |
+| `idle_timeout_ms` | 5000 | longest wait for the next request of a kept connection |
+| `max_body` | 1048576 | largest body, then 413 |
+
+At most about `workers * (1 + queue)` connections are accepted at once; the rest wait, unaccepted, in the system's
+backlog. A route table with WebSocket routes adds `max_sockets` threads.
+
+`run`, `run_at` and `cli.dispatch`'s `run` stop in order on SIGTERM or SIGINT: no more connections are accepted,
+the requests in progress are answered, and the program exits with 0. A second signal ends it at
+once. This is Linux only. With Yerux 3.5.0, a connection still waiting for a free worker when the signal arrives
+is closed unanswered, even if its request had arrived; the proxy sees a failed request. A thread your program starts before `run` does not hold the signals and would still die
+of them; start it from a view or a hook instead. `serve_on` leaves signals alone: request its `Stop` yourself.
+
+There is one process. For more than one, run several services on different ports and let the proxy balance them;
+keep sessions in the cookie then, because a `session_database` file has one owner.
+
 ## 3. systemd
 
 ```ini
@@ -53,6 +79,8 @@ WorkingDirectory=/srv/myapp
 EnvironmentFile=/etc/myapp.env
 ExecStart=/srv/myapp/myapp run --port 5000
 Restart=on-failure
+# SIGTERM is the default; give slow requests time to finish
+TimeoutStopSec=30
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/srv/myapp
@@ -63,6 +91,8 @@ WantedBy=multi-user.target
 ```
 
 ## 4. nginx and TLS
+
+Yoke has no TLS of its own: the program speaks plain HTTP on the loopback and the proxy holds the certificate.
 
 ```nginx
 server {

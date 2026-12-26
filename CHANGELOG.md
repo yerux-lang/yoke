@@ -4,6 +4,8 @@
 
 Needs Yerux 3.4.0 or newer.
 
+- Production server settings: `workers`, `queue`, `read_timeout_ms`, `write_timeout_ms`, `idle_timeout_ms`.
+- `run` and `run_at` stop in order on SIGTERM or SIGINT and exit with 0; a second signal ends the process (Linux).
 - `abort_class`, `errorhandler_for` and `blueprint_errorhandler_for`: handlers by class of error.
 - `c.remote_addr()`.
 - A panic in a view or a hook answers 500 through `errorhandler` and the server goes on (`std.recover`,

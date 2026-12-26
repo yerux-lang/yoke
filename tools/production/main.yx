@@ -1,0 +1,28 @@
+// The server tools/shutdown_check.sh starts.
+import yoke
+import std.env
+import std.io
+
+struct Site {}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/slow", "slow", slow)
+  }
+}
+
+fn slow(_site: view Site, _request: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  io.sleep_ms(1500)
+  return Ok(yoke.text("done"))
+}
+
+fn main() {
+  var cfg = yoke.configure("only for the shutdown check, not a real key")
+  match cfg.from_env() {
+    Ok(_) => {}
+    Err(problem) => { print(problem); env.exit(2) }
+  }
+  var port = 0
+  if !env.get("PORT").unwrap_or(String.new()).parse_int(port) { env.exit(2) }
+  env.exit(yoke.run(Site {}, move cfg, port))
+}

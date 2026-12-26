@@ -25,6 +25,7 @@ import std.net
 import std.path
 import std.recover
 import sessions
+import shutdown
 import std.time
 import std.websocket
 import template
@@ -242,6 +243,16 @@ pub struct Config {
   csrf: Bool,
   /// largest request body
   max_body: Int,
+  /// threads that serve requests (1 to 256); each serves one connection at a time
+  workers: Int,
+  /// connections that may wait for each worker; beyond them new ones wait in the system's backlog
+  queue: Int,
+  /// longest wait for more of a request, then 408
+  read_timeout_ms: Int,
+  /// longest wait for the client to take more of an answer, then the connection is dropped
+  write_timeout_ms: Int,
+  /// longest wait for the next request of a connection kept alive
+  idle_timeout_ms: Int,
   /// the least serious level that is logged: debug, info, warn or error
   log_level: String,
   /// one line per request, at level info
@@ -280,6 +291,11 @@ pub fn configure(secret_key: view String) -> Config {
     secure_cookies: false,
     csrf: false,
     max_body: 1048576,
+    workers: 4,
+    queue: 16,
+    read_timeout_ms: 5000,
+    write_timeout_ms: 5000,
+    idle_timeout_ms: 5000,
     log_level: String.from("info"),
     access_log: false,
     max_sockets: 32,
@@ -292,13 +308,24 @@ pub fn configure(secret_key: view String) -> Config {
   }
 }
 
-struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int> }
 
 derive FromConfig for FileSettings
 
 fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
   if found.session_lifetime.unwrap_or(c.session_lifetime_s) <= 0 { return Err("session_lifetime must be positive") }
   if found.max_body.unwrap_or(c.max_body) <= 0 { return Err("max_body must be positive") }
+  let workers = found.workers.unwrap_or(c.workers)
+  if workers < 1 || workers > 256 { return Err("workers is 1 to 256") }
+  if found.queue.unwrap_or(c.queue) < 1 { return Err("queue must be positive") }
+  if found.read_timeout_ms.unwrap_or(c.read_timeout_ms) <= 0 { return Err("read_timeout_ms must be positive") }
+  if found.write_timeout_ms.unwrap_or(c.write_timeout_ms) <= 0 { return Err("write_timeout_ms must be positive") }
+  if found.idle_timeout_ms.unwrap_or(c.idle_timeout_ms) <= 0 { return Err("idle_timeout_ms must be positive") }
+  match found.workers { Some(value) => { c.workers = value } None => {} }
+  match found.queue { Some(value) => { c.queue = value } None => {} }
+  match found.read_timeout_ms { Some(value) => { c.read_timeout_ms = value } None => {} }
+  match found.write_timeout_ms { Some(value) => { c.write_timeout_ms = value } None => {} }
+  match found.idle_timeout_ms { Some(value) => { c.idle_timeout_ms = value } None => {} }
   match found.log_level {
     Some(value) => {
       if !valid_level(value) { return Err("log_level is debug, info, warn or error") }
@@ -2131,13 +2158,20 @@ pub fn route_list<S: Application>(app: view S) -> List<String> {
 pub fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListener, stop: server.Stop) -> Result<Bool, String> {
   var limits = server.config()
   limits.max_body = cfg.max_body
+  limits.workers = cfg.workers
+  limits.queue = cfg.queue
+  limits.read_timeout_ms = cfg.read_timeout_ms
+  limits.write_timeout_ms = cfg.write_timeout_ms
+  limits.idle_timeout_ms = cfg.idle_timeout_ms
   let made = server_for(move app, move cfg)?
   if made.has_sockets { limits.workers = limits.workers + made.core.get().cfg.max_sockets }
   let _ = server.serve(listener, Shared.new(move made), limits, stop)
   return Ok(true)
 }
 
-/// Serves on 127.0.0.1 until the process is stopped; the exit code.
+/// Serves on 127.0.0.1 until SIGTERM or SIGINT: it then stops accepting, finishes the requests in progress and
+/// returns the exit code. A second signal ends the process at once. Connections still waiting for a worker are
+/// closed (`std.http.server` of Yerux 3.5.0).
 pub fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int {
   return run_at(move app, move cfg, "127.0.0.1", port)
 }
@@ -2150,9 +2184,23 @@ pub fn run_at<S: Application>(app: S, cfg: Config, host: view String, port: Int)
     Ok(value) => { move value }
     Err(problem) => { print(problem.message); return 1 }
   }
+  // before any worker starts, so that they all inherit it
+  if !shutdown.hold() { print("cannot hold SIGTERM"); return 1 }
   print(" * Running on http://{host}:{port}")
-  match serve_on(move app, move cfg, listener, server.stop_handle()) {
-    Ok(_) => { return 0 }
-    Err(problem) => { print(problem); return 2 }
+  let stop = server.stop_handle()
+  let done = server.stop_handle()
+  var code = 0
+  scope {
+    let request = stop.share()
+    let finished = done.share()
+    let watcher = spawn move || shutdown.watch(move request, move finished)
+    match serve_on(move app, move cfg, listener, stop.share()) {
+      Ok(_) => {}
+      Err(problem) => { print(problem); code = 2 }
+    }
+    done.request()
+    let _ = watcher.join()
   }
+  let _ = shutdown.release()
+  return code
 }

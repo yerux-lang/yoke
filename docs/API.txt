@@ -12,6 +12,9 @@ rooms: Rooms.fn size(view self, room: view String) -> Int
 rooms: Rooms.fn take(view self, id: Int) -> List<String>
 rooms: fn rooms() -> Rooms
 rooms: struct Rooms
+shutdown: fn hold() -> Bool
+shutdown: fn release() -> Bool
+shutdown: fn watch(stop: server.Stop, done: server.Stop) -> Int
 testing: Client.fn cookie(view self, name: view String) -> Option<String>
 testing: Client.fn delete(mut self, target: view String) -> server.Response
 testing: Client.fn delete_cookie(mut self, name: view String)

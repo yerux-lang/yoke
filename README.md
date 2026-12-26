@@ -117,6 +117,8 @@ Run `bash check.sh` from the package root for all of them.
 - `setup` builds a route table per request. Keep persistent request-to-request state in the application struct,
   for example in `Locked<T>`.
 - Each open stream or WebSocket occupies one thread of the server.
+- Production: see [workers, limits and shutdown](docs/DEPLOY.md#workers-limits-and-shutdown). Yoke does not speak
+  TLS; a proxy in front does.
 - The server listens on loopback. The library omits a reloader and debugger. The blog ships its own CLI and keeps
   accounts and posts in memory.
 

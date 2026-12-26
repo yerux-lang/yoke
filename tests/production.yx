@@ -1,0 +1,19 @@
+// The settings of the production server; tools/shutdown_check.sh runs a real one.
+import yoke
+import std.fs
+import std.io
+
+test "workers, limits and timeouts come from a file and are checked" {
+  let file = "/tmp/yoke_production_{io.process_id()}.toml"
+  assert(fs.write(file, "[yoke]\nworkers = 8\nqueue = 2\nread_timeout_ms = 700\n").is_ok())
+  var cfg = yoke.configure("only for this test, not a real key!!")
+  assert(cfg.workers == 4 && cfg.queue == 16 && cfg.write_timeout_ms == 5000)
+  assert(cfg.from_toml(file).is_ok())
+  assert(cfg.workers == 8 && cfg.queue == 2 && cfg.read_timeout_ms == 700 && cfg.idle_timeout_ms == 5000)
+  assert(fs.write(file, "[yoke]\nworkers = 0\n").is_ok())
+  assert(cfg.from_toml(file).is_err())
+  assert(fs.write(file, "[yoke]\nwrite_timeout_ms = -1\n").is_ok())
+  assert(cfg.from_toml(file).is_err())
+  assert(cfg.workers == 8)
+  let _ = fs.remove_file(file)
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test the library and run the local examples without starting listeners.
+# Test the library and run the local examples and one server on the loopback.
 set -euo pipefail
 cd "$(dirname "$0")"
 want="${YERUX_VERSION:-3.5.0}"
@@ -19,3 +19,5 @@ for manifest in examples/*/yerux.toml; do
   )
 done
 (cd bench && yerux build src/main.yx -o "$(mktemp -d)/bench")
+# a real server: timeouts, the worker limit and SIGTERM
+tools/shutdown_check.sh

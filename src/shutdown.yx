@@ -1,0 +1,80 @@
+// SIGTERM and SIGINT as a request to stop, with sigtimedwait(2): Linux only.
+import std.http.server
+import std.io
+
+link "libc.so.6"
+
+extern "C" {
+  fn malloc(size: UInt64) -> Ptr<UInt8>
+  fn free(memory: Ptr<UInt8>)
+  fn sigemptyset(set: Ptr<UInt8>) -> Int32
+  fn sigaddset(set: Ptr<UInt8>, number: Int32) -> Int32
+  fn pthread_sigmask(how: Int32, set: Ptr<UInt8>, old: Ptr<UInt8>) -> Int32
+  fn sigtimedwait(set: Ptr<UInt8>, info: Ptr<UInt8>, limit: Ptr<Int>) -> Int32
+}
+
+const BLOCK: Int = 0
+const UNBLOCK: Int = 1
+const INTERRUPT: Int = 2
+const TERMINATE: Int = 15
+/// bytes of a sigset_t
+const SET_SIZE: Int = 128
+
+fn mask(how: Int) -> Bool {
+  var done = false
+  unsafe {
+    let set = malloc(128)
+    let _ = sigemptyset(set)
+    let _ = sigaddset(set, 2)
+    let _ = sigaddset(set, 15)
+    let none = Ptr<UInt8>.from_addr(0)
+    done = pthread_sigmask(how.to_int32(), set, none) == 0
+    free(set)
+  }
+  return done
+}
+
+/// Keep SIGTERM and SIGINT pending instead of ending the process. Threads started afterwards inherit this, so
+/// call it before the server starts its workers; a thread the program started earlier still dies of them.
+pub fn hold() -> Bool { return mask(0) }
+
+/// Back to the usual effect of the two signals on this thread.
+pub fn release() -> Bool { return mask(1) }
+
+// the number of the signal that arrived within a tenth of a second, or 0
+fn next() -> Int {
+  var found = 0
+  unsafe {
+    let set = malloc(128)
+    let _ = sigemptyset(set)
+    let _ = sigaddset(set, 2)
+    let _ = sigaddset(set, 15)
+    // struct timespec: seconds, nanoseconds
+    let raw = malloc(16)
+    let limit = Ptr<Int>.from_addr(raw.addr())
+    limit.write(0)
+    limit.add(1).write(100000000)
+    let none = Ptr<UInt8>.from_addr(0)
+    let number = sigtimedwait(set, none, limit)
+    if number == 2 { found = 2 }
+    if number == 15 { found = 15 }
+    free(raw)
+    free(set)
+  }
+  return found
+}
+
+/// Until `done` is requested: the first of the two signals requests `stop`, and a second one ends the process at
+/// once, for a shutdown that takes too long.
+pub fn watch(stop: server.Stop, done: server.Stop) -> Int {
+  var seen = 0
+  while !done.requested() {
+    let number = next()
+    if number == 0 { continue }
+    seen = seen + 1
+    if seen > 1 { io.exit(128 + number) }
+    print(" * Stopping: finishing the requests in progress")
+    stop.request()
+  }
+  return seen
+}
