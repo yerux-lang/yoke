@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `trusted_hosts` now applies to files under `/static/` and to WebSocket upgrades too; an untrusted `Host`
+  gets 400. Before, both were answered whatever the `Host` said.
+- Tests for static files, the 413 of `max_body`, commands of the application, CSRF, `url_value_preprocessor` and
+  WebSocket views against a real server.
+
 ## 1.1.0
 
 Production server controls, panic handling, stored sessions and more of the Flask surface. Needs Yerux 3.5.0 or

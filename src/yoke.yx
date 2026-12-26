@@ -2002,15 +2002,16 @@ impl < S: Application > Server<S> {
 
 impl < S: Application > server.Handler for Server<S> {
   fn handle(view self, req: view server.Request) -> Response {
-    if !self.core.get().cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
-      var file = server.static_file(req, self.core.get().cfg.static_folder, req.path.slice(8, req.path.len()))
-      add_security_headers(self.core.get().cfg, file, false)
-      return move file
-    }
+    // the host is checked first: static files are answers of the application too
     if !trusted(self.core.get().cfg, req) {
       var refusal = server.text(400, "unknown host")
       add_security_headers(self.core.get().cfg, refusal, false)
       return move refusal
+    }
+    if !self.core.get().cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
+      var file = server.static_file(req, self.core.get().cfg.static_folder, req.path.slice(8, req.path.len()))
+      add_security_headers(self.core.get().cfg, file, false)
+      return move file
     }
     if !self.core.get().cfg.catch_panics { return self.core.get().answer(req) }
     let shared = self.core.clone()
@@ -2024,6 +2025,8 @@ impl < S: Application > server.Handler for Server<S> {
   fn upgrades(view self, req: view server.Request) -> Bool {
     // a browser sends the cookies along when another site opens a socket
     if !server.same_origin(req) || self.open_sockets.load() >= self.core.get().cfg.max_sockets { return false }
+    // an untrusted host gets the 400 of `handle`, not a socket
+    if !trusted(self.core.get().cfg, req) { return false }
     match self.sockets.route(req) {
       Found(found) => { return true }
       _ => { return false }

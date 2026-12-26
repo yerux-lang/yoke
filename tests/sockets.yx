@@ -1,0 +1,140 @@
+// WebSocket views against a real server on the loopback.
+import yoke
+import testing
+import std.net
+import std.websocket
+
+const SECRET: Text = "a test secret at least thirty-two bytes long"
+
+struct Site {}
+
+fn echo(_site: view Site, c: mut yoke.Context, ws: mut yoke.Socket) -> Result<Bool, yoke.Abort> {
+  let _ = ws.send_text("room {c.view_arg("room")}")
+  while ws.open() {
+    match ws.receive(100) {
+      Text(text) => { let _ = ws.send_text("echo {text}") }
+      Closed(_) => { break }
+      _ => {}
+    }
+  }
+  return Ok(true)
+}
+
+fn guard(_site: view Site, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  if c.view_arg("room").eq("private") { return Err(yoke.abort(403)) }
+  return Ok(None)
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.sock("/rooms/<room>/ws", "echo", echo)
+    app.before_request(guard)
+  }
+}
+
+fn open_to(port: Int, path: view String, origin: view String) -> Result<websocket.Socket, String> {
+  var headers = List<String>.new()
+  if !origin.is_empty() { headers.push("Origin: {origin}") }
+  return websocket.connect(net.address("127.0.0.1", port).unwrap(), path, headers, 3000)
+}
+
+fn said(socket: mut websocket.Socket) -> String {
+  match socket.receive(3000) {
+    Text(text) => { return move text }
+    Closed(code) => { return "closed {code}" }
+    _ => { return String.from("nothing") }
+  }
+}
+
+fn refused(found: Result<websocket.Socket, String>) -> String {
+  match move found {
+    Ok(accepted) => { var socket = move accepted; socket.close(1000, ""); return String.from("accepted") }
+    Err(_) => { return String.from("refused") }
+  }
+}
+
+fn conversation(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  let blue = open_to(port, "/rooms/blue/ws", "")
+  match move blue {
+    Ok(accepted) => {
+      var socket = move accepted
+      seen.push(said(socket))
+      let _ = socket.send_text("hi")
+      seen.push(said(socket))
+      socket.close(1000, "")
+    }
+    Err(problem) => { seen.push(move problem) }
+  }
+  seen.push(refused(open_to(port, "/rooms/blue/ws", "http://elsewhere.example")))
+  seen.push(refused(open_to(port, "/nothing", "")))
+  let private = open_to(port, "/rooms/private/ws", "")
+  match move private {
+    Ok(accepted) => {
+      var socket = move accepted
+      seen.push(said(socket))
+    }
+    Err(problem) => { seen.push(move problem) }
+  }
+  return move seen
+}
+
+test "a socket view talks, sees its parameters and runs behind the hooks" {
+  let seen = testing.live(Site {}, yoke.configure(SECRET), conversation)
+  assert_eq(seen.len(), 5)
+  assert_eq(seen.at(0).clone(), "room blue")
+  assert_eq(seen.at(1).clone(), "echo hi")
+  assert_eq(seen.at(2).clone(), "refused")
+  assert_eq(seen.at(3).clone(), "refused")
+  assert_eq(seen.at(4).clone(), "closed 1008")
+  // the plain request of a browser that does not ask to upgrade
+  var c = testing.client(Site {}, yoke.configure(SECRET))
+  assert(c.get("/rooms/blue/ws").status == 426)
+}
+
+fn crowd(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  let one = open_to(port, "/rooms/one/ws", "")
+  match move one {
+    Ok(accepted) => {
+      var socket = move accepted
+      seen.push(said(socket))
+      seen.push(refused(open_to(port, "/rooms/two/ws", "")))
+      socket.close(1000, "")
+    }
+    Err(problem) => { seen.push(move problem) }
+  }
+  return move seen
+}
+
+fn one_socket() -> yoke.Config {
+  var cfg = yoke.configure(SECRET)
+  cfg.max_sockets = 1
+  return move cfg
+}
+
+test "no more than max_sockets are open at once" {
+  let seen = testing.live(Site {}, one_socket(), crowd)
+  assert_eq(seen.len(), 2)
+  assert_eq(seen.at(0).clone(), "room one")
+  assert_eq(seen.at(1).clone(), "refused")
+}
+
+fn knock(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  seen.push(refused(open_to(port, "/rooms/blue/ws", "")))
+  return move seen
+}
+
+fn hosts(name: view String) -> yoke.Config {
+  var cfg = yoke.configure(SECRET)
+  cfg.trusted_hosts.push(name.clone())
+  return move cfg
+}
+
+test "a socket is opened for the trusted hosts only" {
+  let stranger = testing.live(Site {}, hosts("example.org"), knock)
+  assert_eq(stranger.at(0).clone(), "refused")
+  let known = testing.live(Site {}, hosts("127.0.0.1"), knock)
+  assert_eq(known.at(0).clone(), "accepted")
+}

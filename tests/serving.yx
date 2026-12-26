@@ -1,0 +1,225 @@
+// Static files, the body limit, the application's own commands, CSRF and url_value_preprocessor.
+import yoke
+import cli
+import testing
+import std.fs
+import std.io
+import std.json
+import std.net
+import std.http.server
+
+const SECRET: Text = "a test secret at least thirty-two bytes long"
+
+struct Site { name: String }
+
+fn home(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.url_with("static", "filename", "style.css")?))
+}
+
+fn token(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.csrf_token()?))
+}
+
+fn page(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.render("form.html", json.record().value())
+}
+
+fn save(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("saved {c.body.len()}"))
+}
+
+fn language(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let chosen = match c.g("lang") {
+    Some(value) => { json.to_string(value) }
+    None => { String.from("none") }
+  }
+  return Ok(yoke.text(chosen))
+}
+
+fn read_language(_site: view Site, c: mut yoke.Context) {
+  let found = c.view_arg("lang")
+  if !found.is_empty() { c.set_g("lang", json.Value.Str(move found)) }
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.url_value_preprocessor(read_language)
+    app.get("/", "home", home)
+    app.get("/token", "token", token)
+    app.get("/form", "form", page)
+    app.post("/save", "save", save)
+    app.post("/hook", "hook", save)
+    app.get("/in/<lang>", "language", language)
+    app.register_blueprint("/api", "api", |api| {
+      api.post("/save", "save", save)
+    })
+    app.csrf_exempt("hook")
+    app.csrf_exempt("api")
+  }
+}
+
+fn site() -> Site { return Site { name: String.from("shop") } }
+
+fn folder() -> String {
+  let root = "/tmp/yoke_static_{io.process_id()}"
+  let _ = fs.create_dir_all("{root}/public/css")
+  assert(fs.write("{root}/public/style.css", "body {{ color: teal }}").is_ok())
+  assert(fs.write("{root}/public/css/more.css", "p {{ margin: 0 }}").is_ok())
+  assert(fs.write("{root}/private.txt", "not for visitors").is_ok())
+  return move root
+}
+
+fn with_static(root: view String) -> yoke.Config {
+  var cfg = yoke.configure(SECRET)
+  cfg.static_folder = "{root}/public"
+  return move cfg
+}
+
+test "files of the static folder are served, and only those" {
+  let root = folder()
+  var c = testing.client(site(), with_static(root))
+  assert(c.get("/").body.eq("/static/style.css"))
+  let found = c.get("/static/style.css")
+  assert(found.status == 200 && found.body.eq("body {{ color: teal }}"))
+  assert(testing.header(found, "Content-Type").starts_with("text/css"))
+  assert(testing.header(found, "X-Content-Type-Options").eq("nosniff"))
+  assert(testing.header(found, "X-Frame-Options").eq("SAMEORIGIN"))
+  assert(c.get("/static/css/more.css").body.eq("p {{ margin: 0 }}"))
+  var seen = List<(String, String)>.new()
+  seen.push(("If-None-Match", testing.header(found, "ETag")))
+  assert(c.request_with("GET", "/static/style.css", seen, "", "").status == 304)
+  assert(c.get("/static/missing.css").status == 404)
+  for escape in ["/static/../private.txt", "/static/%2e%2e/private.txt", "/static/css/../../private.txt"] {
+    let answer = c.get(escape)
+    assert(answer.status != 200 && !answer.body.contains("not for visitors"))
+  }
+  assert(c.post_form("/static/style.css", List<(String, String)>.new()).status == 405)
+  // without a folder there is no such route
+  var bare = testing.client(site(), yoke.configure(SECRET))
+  assert(bare.get("/static/style.css").status == 404)
+}
+
+test "an untrusted host gets no static file either" {
+  let root = folder()
+  var cfg = with_static(root)
+  cfg.trusted_hosts.push(String.from("example.org"))
+  var c = testing.client(site(), move cfg)
+  assert(c.get("/").status == 400)
+  let answer = c.get("/static/style.css")
+  assert(answer.status == 400 && !answer.body.contains("teal"))
+}
+
+// what a real server says to a body longer than it takes
+fn oversized(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  var stream = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let _ = net.set_read_timeout(stream, 3000)
+  let _ = net.write(stream, "POST /save HTTP/1.1\r\nHost: localhost\r\nContent-Length: 17\r\nConnection: close\r\n\r\n12345678901234567")
+  match net.read(stream, 4096) {
+    Ok(answer) => { seen.push(String.from(answer.slice(0, 12))) }
+    Err(_) => { seen.push(String.from("nothing")) }
+  }
+  return move seen
+}
+
+fn limited() -> yoke.Config {
+  var cfg = yoke.configure(SECRET)
+  cfg.max_body = 16
+  return move cfg
+}
+
+test "a body over max_body is refused with 413" {
+  var c = testing.client(site(), limited())
+  let fits = c.request("POST", "/save", "text/plain", "1234567890123456")
+  assert(fits.status == 200 && fits.body.eq("saved 16"))
+  let over = c.request("POST", "/save", "text/plain", "12345678901234567")
+  assert(over.status == 413 && !over.body.contains("saved"))
+  let seen = testing.live(site(), limited(), oversized)
+  assert(seen.len() == 1 && seen.at(0).eq("HTTP/1.1 413"))
+}
+
+fn greet(app: view Site, args: view List<String>) -> Int {
+  if !app.name.eq("shop") { return 90 }
+  if args.len() > 0 && !args.at(0).eq("ann") { return 91 }
+  return 10 + args.len()
+}
+
+fn fails(_app: view Site, _args: view List<String>) -> Int { return 7 }
+
+fn run_cli(line: view String) -> Int {
+  var commands = List<cli.Command<Site>>.new()
+  commands.push(cli.command("greet", "say hello", greet))
+  commands.push(cli.command("fails", "exit with 7", fails))
+  var args = List<String>.new()
+  if !line.is_empty() {
+    let words = line.split(" ")
+    for i in 0..words.len() { args.push(String.from(words.at(i))) }
+  }
+  return cli.dispatch(site(), yoke.configure(SECRET), commands, args)
+}
+
+test "commands of the application run with their arguments and give their exit code" {
+  assert(run_cli("greet") == 10)
+  assert(run_cli("greet ann") == 11)
+  assert(run_cli("greet ann ann") == 12)
+  assert(run_cli("fails") == 7)
+  assert(run_cli("help") == 0)
+  assert(run_cli("help greet") == 0)
+  assert(run_cli("help nothing") == 2)
+  assert(run_cli("nothing") == 2)
+  assert(run_cli("") == 2)
+}
+
+fn protected() -> testing.Client<Site> {
+  var cfg = yoke.configure(SECRET)
+  cfg.csrf = true
+  cfg.add_template("form.html", "[{{{{ csrf_token }}}}]")
+  return testing.client(site(), move cfg)
+}
+
+fn fields(value: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push(("csrf_token", value.clone()))
+  return move out
+}
+
+fn headers(value: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push(("X-CSRF-Token", value.clone()))
+  return move out
+}
+
+test "unsafe requests need the token of their own session" {
+  var c = protected()
+  let none = List<(String, String)>.new()
+  assert(c.post_form("/save", none).status == 403)
+  let first = c.get("/token")
+  let mine = first.body.clone()
+  assert(mine.len() == 64)
+  assert(c.post_form("/save", none).status == 403)
+  assert(c.post_form("/save", fields(mine)).status == 200)
+  assert(c.request_with("POST", "/save", headers(mine), "text/plain", "x").status == 200)
+  let body = "csrf_token={mine}"
+  assert(c.request_with("POST", "/save", headers(mine), "application/x-www-form-urlencoded", body).status == 403)
+  var other = protected()
+  let second = other.get("/token")
+  let theirs = second.body.clone()
+  assert(!theirs.eq(mine))
+  assert(c.post_form("/save", fields(theirs)).status == 403)
+  assert(c.get("/form").body.clone().eq("[{mine}]"))
+}
+
+test "exempt endpoints and blueprints need no token, and the others still do" {
+  var c = protected()
+  let none = List<(String, String)>.new()
+  assert(c.post_form("/hook", none).status == 200)
+  assert(c.post_form("/api/save", none).status == 200)
+  assert(c.post_form("/save", none).status == 403)
+  var open = testing.client(site(), yoke.configure(SECRET))
+  assert(open.post_form("/save", none).status == 200)
+}
+
+test "url_value_preprocessor reads the parameters before the view" {
+  var c = testing.client(site(), yoke.configure(SECRET))
+  assert(c.get("/in/es").body.eq("\"es\""))
+}
