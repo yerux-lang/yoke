@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `c.send_file(directory, name, yoke.send_options())`: a chosen media type, `inline` or `attachment`,
+  `Cache-Control: max-age`, and the path rules of `send_from_directory`.
+- Files (`send_file`, `send_from_directory` and `/static/`) now send `Last-Modified` and `Accept-Ranges`, answer
+  `If-Modified-Since` with 304 and one `Range` with 206 or 416 (`If-Range` honoured).
+- Templates: `is [not]` tests (`defined`, `none`, `even`, `odd`, `divisibleby(n)`, `string`, `number`, `mapping`,
+  `sequence`, `true`, `false`), `{%- -%}` whitespace control, `extends` and `include` by variable,
+  `include .. ignore missing`, `self.block()`, `loop.index0`, `loop.revindex` and `loop.length`.
+  A `-` right after `{{`, `{%` or `{#` is now whitespace control: write `{{ -1 }}` with a space for a negative
+  number.
+- `app.register_subdomain`: blueprints for one subdomain or `<any>` label, with `cfg.server_name`.
+- `trusted_hosts` entries with a leading dot admit subdomains.
+- `yoke.request_context` and `testing.request_context`: a context for `url_for`, templates and the session
+  outside a request.
+- Test client: a `Host` given to `request_with` replaces `localhost`.
+
 ## 1.1.1
 
 Security fix: `trusted_hosts` was not applied to static files nor to WebSocket upgrades. Upgrade if you set `trusted_hosts`.

@@ -39,6 +39,7 @@ testing: fn client<S: yoke.Application>(app: S, cfg: yoke.Config) -> Client<S>
 testing: fn header(answer: view server.Response, name: view String) -> String
 testing: fn json_body(answer: view server.Response) -> Result<json.Value, String>
 testing: fn live<S: yoke.Application>(app: S, cfg: yoke.Config, visit: shared fn(Int) -> List<String>) -> List<String>
+testing: fn request_context<S: yoke.Application>(app: S, cfg: yoke.Config, method: view String, target: view String) -> yoke.Context
 testing: struct Client
 testing: struct Session
 yoke: App.fn add_view<V: View>(mut self, methods: Text, rule: Text, endpoint: Text, item: V)
@@ -64,6 +65,7 @@ yoke: App.fn patch(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut
 yoke: App.fn post(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
 yoke: App.fn put(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
 yoke: App.fn register_blueprint(mut self, url_prefix: Text, name: Text, register: fn(mut App<S>))
+yoke: App.fn register_subdomain(mut self, subdomain: Text, url_prefix: Text, name: Text, register: fn(mut App<S>))
 yoke: App.fn route(mut self, methods: Text, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
 yoke: App.fn sock(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut websocket.Socket) -> Result<Bool, Abort>)
 yoke: App.fn stream(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>)
@@ -107,6 +109,7 @@ yoke: Context.fn remote_addr(view self) -> String
 yoke: Context.fn render(mut self, name: view String, data: json.Value) -> Result<Response, Abort>
 yoke: Context.fn render_string(mut self, source: view String, data: json.Value) -> Result<Response, Abort>
 yoke: Context.fn scheme(view self) -> String
+yoke: Context.fn send_file(mut self, directory: view String, name: view String, options: SendOptions) -> Result<Response, Abort>
 yoke: Context.fn send_from_directory(mut self, directory: view String, name: view String, download_name: view String) -> Result<Response, Abort>
 yoke: Context.fn session_clear(mut self)
 yoke: Context.fn session_get(view self, key: view String) -> Option<String>
@@ -157,6 +160,7 @@ yoke: fn open_session(cookie: view String, cfg: view Config) -> Map<String, Stri
 yoke: fn redirect(location: view String) -> Response
 yoke: fn redirect_instead(location: view String) -> Abort
 yoke: fn redirect_with(location: view String, code: Int) -> Response
+yoke: fn request_context<S: Application>(app: S, cfg: Config, method: view String, target: view String, headers: view List<(String, String)>) -> Result<Context, String>
 yoke: fn route_list<S: Application>(app: view S) -> List<String>
 yoke: fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int
 yoke: fn run_at<S: Application>(app: S, cfg: Config, host: view String, port: Int) -> Int
@@ -164,6 +168,7 @@ yoke: fn run_until<S: Application>(app: S, cfg: Config, host: view String, port:
 yoke: fn save_upload(part: view server.Part, directory: view String, max_bytes: Int) -> Result<String, Abort>
 yoke: fn seal_session(values: view Map<String, String>, cfg: view Config) -> String
 yoke: fn secure_filename(name: view String) -> String
+yoke: fn send_options() -> SendOptions
 yoke: fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListener, stop: server.Stop) -> Result<Bool, String>
 yoke: fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String>
 yoke: fn status(code: Int, answer: Response) -> Response
@@ -175,6 +180,7 @@ yoke: struct Config
 yoke: struct Context
 yoke: struct Event
 yoke: struct LogRecord
+yoke: struct SendOptions
 yoke: struct Server
 yoke: trait Application
 yoke: trait Settings

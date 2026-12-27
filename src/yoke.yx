@@ -224,6 +224,177 @@ fn error_page(a: view Abort) -> Response {
   return server.response(a.status, "text/html; charset=utf-8", page)
 }
 
+// ───────────────────────── files ─────────────────────────
+
+/// How `c.send_file` sends a file: start from `send_options()` and change what you need.
+pub struct SendOptions {
+  /// the `Content-Type`; "" for the one of the file's extension
+  mimetype: String,
+  /// make the browser save it instead of showing it
+  as_attachment: Bool,
+  /// the name the browser is given (printable ASCII), "" for the file's own
+  download_name: String,
+  /// seconds a cache may keep it (`Cache-Control: public, max-age=..`); negative to say nothing
+  max_age_s: Int,
+  /// answer 304 and `Range` requests
+  conditional: Bool,
+}
+
+pub fn send_options() -> SendOptions {
+  return SendOptions { mimetype: String.new(), as_attachment: false, download_name: String.new(), max_age_s: -1, conditional: true }
+}
+
+struct FileAnswer { directory: String, name: String, disposition: String, mimetype: String, max_age_s: Int, conditional: Bool }
+
+fn header_text(value: view String) -> Bool {
+  for i in 0..value.len() {
+    if value.byte(i) < 32 || value.byte(i) >= 127 { return false }
+  }
+  return true
+}
+
+fn day_name(day: Int) -> Text {
+  if day == 1 { return "Mon" }
+  if day == 2 { return "Tue" }
+  if day == 3 { return "Wed" }
+  if day == 4 { return "Thu" }
+  if day == 5 { return "Fri" }
+  if day == 6 { return "Sat" }
+  return "Sun"
+}
+
+const MONTHS: Text = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+fn two(n: Int) -> String {
+  if n < 10 { return "0{n}" }
+  return "{n}"
+}
+
+// "Sun, 06 Nov 1994 08:49:37 GMT"
+fn http_date(seconds: Int) -> String {
+  let at = time.utc_from_unix(seconds)
+  let months = String.from(MONTHS)
+  let month = months.slice(at.month * 3 - 3, at.month * 3)
+  return "{day_name(at.weekday)}, {two(at.day)} {month} {at.year} {two(at.hour)}:{two(at.minute)}:{two(at.second)} GMT"
+}
+
+// the seconds of that form of date; None for anything else
+fn date_seconds(text: view String) -> Option<Int> {
+  if text.len() != 29 || !text.ends_with(" GMT") { return None }
+  var day = 0
+  var year = 0
+  var hour = 0
+  var minute = 0
+  var second = 0
+  if !text.slice(5, 7).parse_int(day) || !text.slice(12, 16).parse_int(year) { return None }
+  if !text.slice(17, 19).parse_int(hour) || !text.slice(20, 22).parse_int(minute) || !text.slice(23, 25).parse_int(second) { return None }
+  let months = String.from(MONTHS)
+  let found = months.find(text.slice(8, 11))
+  if found < 0 || found % 3 != 0 { return None }
+  match time.utc(year, found / 3 + 1, day, hour, minute, second) {
+    Ok(at) => { return Some(time.to_unix(at)) }
+    Err(_) => { return None }
+  }
+}
+
+fn answer_value(answer: view Response, name: view String) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq(name) { return answer.headers.at(i).1.clone() }
+  }
+  return String.new()
+}
+
+// bytes `from` to `to`, both included, of a file of any content
+fn bytes_of(body: view String, from: Int, to: Int) -> String {
+  var out = String.new()
+  for i in from..to + 1 { out.push_byte(body.byte(i)) }
+  return move out
+}
+
+// What `server.static_file` answered, plus `Last-Modified`, `If-Modified-Since` and one `Range`.
+fn conditional_file(req: view server.Request, answer: mut Response) {
+  if answer.status != 200 && answer.status != 304 { return }
+  // the tag of the library is "size-nanoseconds of the last change"
+  let tag = answer_value(answer, "ETag")
+  let dash = tag.find("-")
+  var changed_ns = 0
+  if dash < 0 || tag.len() < dash + 3 || !tag.slice(dash + 1, tag.len() - 1).parse_int(changed_ns) { return }
+  let changed = changed_ns / 1000000000
+  let stamp = http_date(changed)
+  server.add_header(answer, "Last-Modified", stamp)
+  if answer.status == 304 { return }
+  if !req.method.eq("GET") && !req.method.eq("HEAD") { return }
+  if server.header(req, "if-none-match").is_none() {
+    let since = or_empty(server.header(req, "if-modified-since"))
+    match date_seconds(since) {
+      Some(seconds) => {
+        if changed <= seconds {
+          var unchanged = server.empty(304)
+          server.add_header(unchanged, "ETag", tag)
+          server.add_header(unchanged, "Last-Modified", stamp)
+          answer = move unchanged
+          return
+        }
+      }
+      None => {}
+    }
+  }
+  server.add_header(answer, "Accept-Ranges", "bytes")
+  if !req.method.eq("GET") { return }
+  let range = or_empty(server.header(req, "range"))
+  if !range.starts_with("bytes=") || range.find(",") >= 0 { return }
+  let guard = or_empty(server.header(req, "if-range"))
+  if !guard.is_empty() && !guard.eq(tag) && !guard.eq(stamp) { return }
+  let spec = range.slice(6, range.len())
+  let split = spec.find("-")
+  if split < 0 { return }
+  let left = String.from(spec.slice(0, split).trim())
+  let right = String.from(spec.slice(split + 1, spec.len()).trim())
+  if (!left.is_empty() && !is_digits(left)) || (!right.is_empty() && !is_digits(right)) { return }
+  let size = answer.body.len()
+  var from = 0
+  var to = size - 1
+  if left.is_empty() {
+    // the last `right` bytes
+    var last = 0
+    if !right.parse_int(last) { return }
+    from = if last > size { 0 } else { size - last }
+  } else {
+    if !left.parse_int(from) { return }
+    if !right.is_empty() {
+      var end = 0
+      if !right.parse_int(end) || end < from { return }
+      if end < to { to = end }
+    }
+  }
+  if from >= size {
+    var refused = server.text(416, "range not satisfiable")
+    server.add_header(refused, "Content-Range", "bytes */{size}")
+    answer = move refused
+    return
+  }
+  let part = bytes_of(answer.body, from, to)
+  answer.body = part.clone()
+  answer.status = 206
+  server.add_header(answer, "Content-Range", "bytes {from}-{to}/{size}")
+}
+
+fn file_answer(req: view server.Request, directory: view String, name: view String, conditional: Bool) -> Response {
+  if conditional {
+    var answer = server.static_file(req, directory, name)
+    conditional_file(req, answer)
+    return move answer
+  }
+  var plain = request_copy(req)
+  var headers = List<(String, String)>.new()
+  for i in 0..req.headers.len() {
+    let key = req.headers.at(i).0.to_lower()
+    if !key.eq("if-none-match") { headers.push((req.headers.at(i).0.clone(), req.headers.at(i).1.clone())) }
+  }
+  plain.headers = move headers
+  return server.static_file(plain, directory, name)
+}
+
 // ───────────────────────── configuration ─────────────────────────
 
 pub struct Config {
@@ -260,7 +431,10 @@ pub struct Config {
   max_sockets: Int,
   /// the application's own settings, as the other keys of Flask's `app.config`; see `set` and `c.setting`
   values: List<(String, String)>,
-  /// when not empty, the only `Host` values answered (without the port); others get 400
+  /// the site's own host, such as "example.com", without the port: needed by `register_subdomain`
+  server_name: String,
+  /// when not empty, the only `Host` values answered (without the port); others get 400. An entry with a leading
+  /// dot, ".example.com", also admits every subdomain of it
   trusted_hosts: List<String>,
   /// believe `X-Forwarded-Host` and `X-Forwarded-Proto`: only behind a proxy that sets them
   trust_proxy: Bool,
@@ -299,6 +473,7 @@ pub fn configure(secret_key: view String) -> Config {
     access_log: false,
     max_sockets: 32,
     values: List<(String, String)>.new(),
+    server_name: String.new(),
     trusted_hosts: List<String>.new(),
     trust_proxy: false,
     security_headers: true,
@@ -307,7 +482,7 @@ pub fn configure(secret_key: view String) -> Config {
   }
 }
 
-struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String> }
 
 derive FromConfig for FileSettings
 
@@ -333,6 +508,7 @@ fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
     None => {}
   }
   match found.access_log { Some(value) => { c.access_log = value } None => {} }
+  match found.server_name { Some(value) => { c.server_name = value.clone() } None => {} }
   match found.secret_key { Some(value) => { c.secret_key = value.clone() } None => {} }
   match found.static_folder { Some(value) => { c.static_folder = value.clone() } None => {} }
   match found.template_folder { Some(value) => { c.template_folder = value.clone() } None => {} }
@@ -487,6 +663,16 @@ pub struct App<S> {
   Abort>>,
   prefix: String,
   name: String,
+  /// the subdomain of the blueprint being registered, "" for any host
+  subdomain: String,
+  /// the host this application was made for (lower case, no port) and `Config.server_name`
+  host: String,
+  server_name: String,
+  /// the routes of subdomains that the host is in: they win over the others
+  host_router: server.Router,
+  /// per route, the value of a `<name>` subdomain
+  host_args: List<List<(String, String)>>,
+  has_hosts: Bool,
 }
 
 /// A view as a type, as Flask's `MethodView`: override the methods it answers. The value carries what the view
@@ -557,6 +743,12 @@ fn new_app<S>() -> App<S> {
     error_views: List<fn(view S, mut Context, view Abort) -> Result<Response, Abort>>.new(),
     prefix: String.new(),
     name: String.new(),
+    subdomain: String.new(),
+    host: String.new(),
+    server_name: String.new(),
+    host_router: server.router(),
+    host_args: List<List<(String, String)>>.new(),
+    has_hosts: false,
   }
 }
 
@@ -630,8 +822,29 @@ impl < S > App<S> {
     let pattern = router_pattern(full, converters)
     let id = self.views.len()
     let wanted = String.from(methods).split(",")
-    for i in 0..wanted.len() { self.router.add_owned(wanted.at(i).trim(), pattern, id) }
-    self.links.push(template.Link { endpoint: named.clone(), rule: move full, defaults: List<(String, String)>.new() })
+    var labels = List<(String, String)>.new()
+    var rule = full.clone()
+    if self.subdomain.is_empty() {
+      for i in 0..wanted.len() { self.router.add_owned(wanted.at(i).trim(), pattern, id) }
+    } else {
+      self.has_hosts = true
+      var site = self.subdomain.clone()
+      if !self.server_name.is_empty() { site = "{site}.{self.server_name}" }
+      var label = String.new()
+      let ending = ".{self.server_name}"
+      if !self.server_name.is_empty() && self.host.ends_with(ending) { label = self.host.slice(0, self.host.len() - ending.len()) }
+      let dynamic = self.subdomain.starts_with("<") && self.subdomain.ends_with(">")
+      let here = if dynamic { !label.is_empty() && label.find(".") < 0 } else { label.eq(self.subdomain) }
+      if here {
+        for i in 0..wanted.len() { self.host_router.add_owned(wanted.at(i).trim(), pattern, id) }
+        if dynamic { labels.push((self.subdomain.slice(1, self.subdomain.len() - 1), label.clone())) }
+      } else {
+        // `url_for` from another host has to name this one
+        rule = "//{site}{full}"
+      }
+    }
+    self.host_args.push(move labels)
+    self.links.push(template.Link { endpoint: named.clone(), rule: move rule, defaults: List<(String, String)>.new() })
     self.endpoints.push(move named)
     self.converters.push(move converters)
     self.methods.push(String.from(methods))
@@ -742,6 +955,28 @@ impl < S > App<S> {
     register(self)
     self.prefix = outer_prefix.clone()
     self.name = outer_name.clone()
+  }
+
+  /// `register_blueprint` for one subdomain of `Config.server_name`, as Flask's `subdomain=`: "admin" answers
+  /// only for admin.example.com, "<tenant>" for any one label, which views read with `c.view_arg("tenant")`.
+  /// Its routes win over routes of no subdomain with the same path, and `url_for` from another host gives
+  /// `//admin.example.com/..`.
+  fn register_subdomain(mut self, subdomain: Text, url_prefix: Text, name: Text, register: fn(mut App<S>)) {
+    let outer = self.subdomain.clone()
+    self.subdomain = String.from(subdomain).to_lower()
+    self.register_blueprint(url_prefix, name, move register)
+    self.subdomain = outer.clone()
+  }
+
+  // the route of a request: those of its subdomain first
+  fn find(view self, req: view server.Request) -> server.Routed {
+    if self.has_hosts {
+      match self.host_router.route(req) {
+        NotFound => {}
+        other => { return move other }
+      }
+    }
+    return self.router.route(req)
   }
 
   /// Runs before every view; `Some(answer)` answers instead of the view.
@@ -891,8 +1126,8 @@ pub struct Context {
   sinks: Bool,
   /// what the context processors added
   shared_data: List<json.Member>,
-  /// (directory, name, download name) of the file that replaces the answer
-  file: Option<(String, String, String)>,
+  /// the file that replaces the answer
+  file: Option<FileAnswer>,
   deferred: List<fn(mut Response)>,
   settings: List<(String, String)>,
   trust_proxy: Bool,
@@ -954,6 +1189,9 @@ impl Context {
   /// `trusted_hosts` before putting such an address in a mail.
   fn external_url(view self, endpoint: view String, params: view List<(String, String)>) -> Result<String, Abort> {
     let path = self.url_params(endpoint, params)?
+    // the route of another subdomain already names its host
+    // (only such a rule: a `<path:..>` value may also begin a path with "//", which stays on this host)
+    if self.names_host(endpoint) { return Ok("{self.scheme()}:{path}") }
     let host = self.host()
     for i in 0..host.len() {
       let b = host.byte(i)
@@ -961,6 +1199,19 @@ impl Context {
     }
     if host.is_empty() { return Err(abort_with(400, "the request has no host")) }
     return Ok("{self.scheme()}://{host}{path}")
+  }
+
+  // whether the rule of `endpoint` starts with a host, as that of another subdomain does
+  fn names_host(view self, endpoint: view String) -> Bool {
+    var wanted = endpoint.clone()
+    if wanted.starts_with(".") {
+      let own = scope_of(self.endpoint)
+      if own.is_empty() { wanted = wanted.slice(1, wanted.len()) } else { wanted = "{own}{wanted}" }
+    }
+    for i in 0..self.links.len() {
+      if self.links.at(i).endpoint.eq(wanted) { return self.links.at(i).rule.starts_with("//") }
+    }
+    return false
   }
 
   /// A query parameter.
@@ -1114,11 +1365,39 @@ impl Context {
   /// Answer with the file `name` under `directory`, as `send_from_directory`: `..`, hidden names and symbolic
   /// links are a 404. A non-empty `download_name` (printable ASCII) makes the browser save it under that name.
   fn send_from_directory(mut self, directory: view String, name: view String, download_name: view String) -> Result<Response, Abort> {
-    for i in 0..download_name.len() {
-      let b = download_name.byte(i)
-      if b < 32 || b >= 127 || b == 34 || b == 92 { return Err(fault(500, "the download name cannot go in a header")) }
+    var options = send_options()
+    options.as_attachment = !download_name.is_empty()
+    options.download_name = String.from(download_name)
+    return self.send_file(directory, name, move options)
+  }
+
+  /// `send_file`: the file `name` under `directory`, with the path rules of `send_from_directory`, and with a
+  /// chosen type, `Content-Disposition` and caching. By default it answers conditional requests (`ETag`,
+  /// `Last-Modified`, 304) and one `Range` (206, 416).
+  fn send_file(mut self, directory: view String, name: view String, options: SendOptions) -> Result<Response, Abort> {
+    var wanted = options.download_name.clone()
+    if wanted.is_empty() && options.as_attachment {
+      var start = 0
+      for i in 0..name.len() {
+        if name.byte(i) == 47 { start = i + 1 }
+      }
+      wanted = secure_filename(name.slice(start, name.len()))
+      if wanted.is_empty() { wanted = String.from("download") }
     }
-    self.file = Some((String.from(directory), String.from(name), String.from(download_name)))
+    if !header_text(wanted) || wanted.find("\"") >= 0 || wanted.find("\\") >= 0 {
+      return Err(fault(500, "the download name cannot go in a header"))
+    }
+    if !header_text(options.mimetype) { return Err(fault(500, "the media type cannot go in a header")) }
+    var disposition = String.new()
+    if options.as_attachment {
+      disposition = "attachment; filename=\"{wanted}\""
+    } else if !wanted.is_empty() {
+      disposition = "inline; filename=\"{wanted}\""
+    }
+    self.file = Some(FileAnswer {
+      directory: String.from(directory), name: String.from(name), disposition: move disposition,
+      mimetype: options.mimetype.clone(), max_age_s: options.max_age_s, conditional: options.conditional,
+    })
     return Ok(server.empty(200))
   }
 
@@ -1539,6 +1818,8 @@ pub struct Server<S> {
   sockets: server.Router,
   open_sockets: Atomic<Int>,
   has_sockets: Bool,
+  /// whether some routes belong to a subdomain
+  has_hosts: Bool,
 }
 
 pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String> {
@@ -1550,13 +1831,16 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
   if !cfg.template_folder.is_empty() { load_folder(templates, cfg.template_folder, "")? }
   var built = new_app<S>()
   app.setup(built)
+  if built.has_hosts && (cfg.server_name.is_empty() || cfg.server_name.find("/") >= 0 || cfg.server_name.find(":") >= 0) {
+    return Err("subdomain routes need server_name: a host such as \"example.com\", without scheme or port")
+  }
   var streaming = server.router()
   for i in 0..built.stream_patterns.len() { streaming.add_owned("GET", built.stream_patterns.at(i), i) }
   var sockets = server.router()
   for i in 0..built.sock_patterns.len() { sockets.add_owned("GET", built.sock_patterns.at(i), i) }
   var store: Option<Locked<sessions.Store>> = None
   if !cfg.session_database.is_empty() { store = Some(Locked.new(sessions.open(cfg.session_database)?)) }
-  return Ok(Server { core: Shared.new(Core { app: move app, cfg: move cfg, templates: Shared.new(move templates), store: move store }), streaming: move streaming, sockets: move sockets, open_sockets: Atomic<Int>.new(0), has_sockets: !built.sock_patterns.is_empty() })
+  return Ok(Server { core: Shared.new(Core { app: move app, cfg: move cfg, templates: Shared.new(move templates), store: move store }), streaming: move streaming, sockets: move sockets, open_sockets: Atomic<Int>.new(0), has_sockets: !built.sock_patterns.is_empty(), has_hosts: built.has_hosts })
 }
 
 impl < S: Application > Core<S> {
@@ -1766,8 +2050,11 @@ impl < S: Application > Core<S> {
     return app.views.at(id)(self.app, c)
   }
 
-  fn build(view self) -> App<S> {
+  // the application for one request: its host decides which subdomain routes there are
+  fn build(view self, req: view server.Request) -> App<S> {
     var app = new_app<S>()
+    app.host = asked_host(self.cfg, req)
+    app.server_name = self.cfg.server_name.to_lower()
     self.app.setup(app)
     if !self.cfg.static_folder.is_empty() {
       app.links.push(template.Link { endpoint: String.from("static"), rule: String.from("/static/<path:filename>"), defaults: List<(String, String)>.new() })
@@ -1806,7 +2093,25 @@ impl < S: Application > Core<S> {
       }
       c.view_args.push((params.at(i).0.clone(), params.at(i).1.clone()))
     }
+    for i in 0..app.host_args.at(id).len() { c.view_args.push((app.host_args.at(id).at(i).0.clone(), app.host_args.at(id).at(i).1.clone())) }
     return typed
+  }
+
+  fn context_for(view self, req: view server.Request) -> Result<Context, String> {
+    var app = self.build(req)
+    var c = match self.begin(app, req, false) {
+      Ok(found) => { move found }
+      Err(problem) => { return Err("the request is refused with {problem.status} {problem.message}") }
+    }
+    match app.find(req) {
+      Found(found) => { let _ = self.matched(app, c, found.id, found.params) }
+      _ => {}
+    }
+    var added = List<json.Member>.new()
+    let processors = applying(app.processor_scopes, c.endpoint)
+    for k in 0..processors.len() { app.processors.at(processors.at(k))(self.app, c, added) }
+    c.shared_data = move added
+    return Ok(move c)
   }
 
   // log the request, deliver its signals and log records and run the teardown hooks
@@ -1849,8 +2154,8 @@ fn add_security_headers(cfg: view Config, answer: mut Response, https: Bool) {
   if !has_header(answer, "referrer-policy") { server.add_header(answer, "Referrer-Policy", "same-origin") }
 }
 
-fn trusted(cfg: view Config, req: view server.Request) -> Bool {
-  if cfg.trusted_hosts.is_empty() { return true }
+// the host of the request in lower case, without the port
+fn asked_host(cfg: view Config, req: view server.Request) -> String {
   var host = String.new()
   if cfg.trust_proxy { host = server.header(req, "x-forwarded-host").unwrap_or(String.new()) }
   if host.is_empty() { host = server.header(req, "host").unwrap_or(String.new()) }
@@ -1860,7 +2165,18 @@ fn trusted(cfg: view Config, req: view server.Request) -> Bool {
     let colon = host.find(":")
     if colon >= 0 { host = host.slice(0, colon) }
   }
-  return cfg.trusted_hosts.contains(host.to_lower())
+  return host.to_lower()
+}
+
+fn trusted(cfg: view Config, req: view server.Request) -> Bool {
+  if cfg.trusted_hosts.is_empty() { return true }
+  let host = asked_host(cfg, req)
+  for i in 0..cfg.trusted_hosts.len() {
+    let entry = cfg.trusted_hosts.at(i).clone()
+    if entry.eq(host) { return true }
+    if entry.len() > 1 && entry.starts_with(".") && (host.ends_with(entry) || host.eq(entry.slice(1, entry.len()))) { return true }
+  }
+  return false
 }
 
 // an answer that was made whole, sent through a stream: its headers other than the content type are lost
@@ -1886,7 +2202,7 @@ impl < S: Application > Core<S> {
 
   // the whole of a buffered request
   fn answer(view self, req: view server.Request) -> Response {
-    var app = self.build()
+    var app = self.build(req)
     var c = match self.begin(app, req, true) {
       Ok(found) => { move found }
       Err(problem) => {
@@ -1897,7 +2213,7 @@ impl < S: Application > Core<S> {
     }
     let started = time.monotonic_ns()
     var answer = server.empty(200)
-    match app.router.route(req) {
+    match app.find(req) {
       Found(found) => {
         let id = found.id
         if !self.matched(app, c, id, found.params) {
@@ -1919,13 +2235,25 @@ impl < S: Application > Core<S> {
         server.add_header(answer, "Allow", "{allow}, OPTIONS")
       }
     }
-    let sending = c.file.clone()
+    var sending: Option<FileAnswer> = None
+    match c.file {
+      Some(found) => { sending = Some(FileAnswer { directory: found.directory.clone(), name: found.name.clone(), disposition: found.disposition.clone(), mimetype: found.mimetype.clone(), max_age_s: found.max_age_s, conditional: found.conditional }) }
+      None => {}
+    }
     match move sending {
       Some(wanted) => {
         if answer.status == 200 {
-          answer = server.static_file(req, wanted.0, wanted.1)
-          if !wanted.2.is_empty() && answer.status == 200 {
-            server.add_header(answer, "Content-Disposition", "attachment; filename=\"{wanted.2}\"")
+          answer = file_answer(req, wanted.directory, wanted.name, wanted.conditional)
+          if answer.status == 200 || answer.status == 206 {
+            if !wanted.mimetype.is_empty() {
+              for i in 0..answer.headers.len() {
+                if answer.headers.at(i).0.eq("Content-Type") { answer.headers.set(i, (String.from("Content-Type"), wanted.mimetype.clone())) }
+              }
+            }
+            if !wanted.disposition.is_empty() { server.add_header(answer, "Content-Disposition", wanted.disposition) }
+          }
+          if wanted.max_age_s >= 0 && (answer.status == 200 || answer.status == 206 || answer.status == 304) {
+            server.add_header(answer, "Cache-Control", "public, max-age={wanted.max_age_s}")
           }
           if answer.status == 404 { answer = self.failed(app, c, abort(404)) }
         }
@@ -1956,13 +2284,13 @@ impl < S: Application > Core<S> {
 
   // the 500 of a request that panicked: the handler of the application, on a fresh context
   fn failure(view self, req: view server.Request, what: view String) -> Response {
-    var app = self.build()
+    var app = self.build(req)
     var c = match self.begin(app, req, false) {
       Ok(found) => { move found }
       Err(_) => { return error_page(fault(500, what)) }
     }
     let started = time.monotonic_ns()
-    match app.router.route(req) {
+    match app.find(req) {
       Found(found) => { let _ = self.matched(app, c, found.id, found.params) }
       _ => {}
     }
@@ -1984,6 +2312,20 @@ fn request_copy(req: view server.Request) -> server.Request {
 }
 
 impl < S: Application > Server<S> {
+  // a stream of one subdomain does not take the same path on another host
+  fn hosted_stream(view self, req: view server.Request) -> Bool {
+    let app = self.core.get().build(req)
+    match app.find(req) {
+      Found(found) => {
+        for i in 0..app.stream_ids.len() {
+          if app.stream_ids.at(i) == found.id { return true }
+        }
+        return false
+      }
+      _ => { return false }
+    }
+  }
+
   // the errorhandler may panic too: then the plain 500
   fn broke(view self, req: view server.Request, what: view String) -> Response {
     print("panic in {req.method} {req.path}: {what}")
@@ -2009,7 +2351,7 @@ impl < S: Application > server.Handler for Server<S> {
       return move refusal
     }
     if !self.core.get().cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
-      var file = server.static_file(req, self.core.get().cfg.static_folder, req.path.slice(8, req.path.len()))
+      var file = file_answer(req, self.core.get().cfg.static_folder, req.path.slice(8, req.path.len()), true)
       add_security_headers(self.core.get().cfg, file, false)
       return move file
     }
@@ -2034,7 +2376,7 @@ impl < S: Application > server.Handler for Server<S> {
   }
 
   fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
-    var app = self.core.get().build()
+    var app = self.core.get().build(req)
     var c = match self.core.get().begin(app, req, true) {
       Ok(found) => { move found }
       Err(problem) => { socket.close(1008, "bad request"); return }
@@ -2042,7 +2384,7 @@ impl < S: Application > server.Handler for Server<S> {
     let started = time.monotonic_ns()
     let _ = self.open_sockets.add(1)
     var code = 101
-    match app.router.route(req) {
+    match app.find(req) {
       Found(found) => {
         var which = -1
         for i in 0..app.sock_ids.len() {
@@ -2078,13 +2420,13 @@ impl < S: Application > server.Handler for Server<S> {
   fn streams(view self, req: view server.Request) -> Bool {
     if !req.method.eq("GET") { return false }
     match self.streaming.route(req) {
-      Found(found) => { return true }
+      Found(found) => { return !self.has_hosts || self.hosted_stream(req) }
       _ => { return false }
     }
   }
 
   fn stream(view self, req: view server.Request, out: mut server.Stream) {
-    var app = self.core.get().build()
+    var app = self.core.get().build(req)
     var c = match self.core.get().begin(app, req, true) {
       Ok(found) => { move found }
       Err(problem) => { send_whole(out, error_page(problem)); return }
@@ -2092,7 +2434,7 @@ impl < S: Application > server.Handler for Server<S> {
     let started = time.monotonic_ns()
     var answer = server.empty(200)
     var whole = false
-    match app.router.route(req) {
+    match app.find(req) {
       Found(found) => {
         var which = -1
         for i in 0..app.stream_ids.len() {
@@ -2145,6 +2487,33 @@ impl < S: Application > server.Handler for Server<S> {
     }
     self.core.get().finish(app, c, answer, started)
   }
+}
+
+/// A context outside the server, as Flask's `app.test_request_context` and `app_context`: for scripts, mails,
+/// jobs and tests that need `url_for`, `external_url`, templates, `g` or the session of a request. `headers` are
+/// `(name, value)` pairs (`Host` defaults to `Config.server_name`, else localhost). The route is matched and the
+/// context processors run; request hooks and views do not, and nothing done to it is kept.
+pub fn request_context<S: Application>(app: S, cfg: Config, method: view String, target: view String, headers: view List<(String, String)>) -> Result<Context, String> {
+  var raw = String.from("{method} {target} HTTP/1.1\r\n")
+  if !header_text(method) || !header_text(target) { return Err("the method or target of the request context has a control character") }
+  var named = false
+  for i in 0..headers.len() {
+    let name = headers.at(i).0.clone()
+    if name.to_lower().eq("host") { named = true }
+    if !header_text(name) || !header_text(headers.at(i).1) { return Err("a header of the request context has a control character") }
+    raw.push_str("{name}: {headers.at(i).1}\r\n")
+  }
+  if !named {
+    let host = if cfg.server_name.is_empty() { String.from("localhost") } else { cfg.server_name.clone() }
+    raw.push_str("Host: {host}\r\n")
+  }
+  raw.push_str("\r\n")
+  let req = match server.parse(raw, 0, server.config()) {
+    Done(found, _) => { move found }
+    _ => { return Err("not a request: {method} {target}") }
+  }
+  let made = server_for(move app, move cfg)?
+  return made.core.get().context_for(req)
 }
 
 /// One line per route, "METHODS rule endpoint", as `flask routes` lists them.

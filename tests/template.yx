@@ -193,3 +193,57 @@ test "call blocks hand their body to the macro" {
   assert(render_text("{{% call box('t') %}}x").is_err())
 }
 
+fn page_of(source: view String, data: json.Value) -> String {
+  var all = template.templates()
+  all.add("base", "<{{% block title %}}home{{% endblock %}}|{{{{ self.title() }}}}>")
+  all.add("plain", "({{% block title %}}{{% endblock %}})")
+  all.add("part", "part")
+  let links = List<template.Link>.new()
+  match template.render_source(all, source, move data, links) {
+    Ok(made) => { return move made }
+    Err(problem) => { return "error: {problem}" }
+  }
+}
+
+fn some() -> json.Value {
+  var data = json.record()
+  data.put_int("n", 6)
+  data.put_str("s", "x")
+  data.put("nothing", json.Value.Null)
+  data.put_str("layout", "plain")
+  data.put_str("piece", "part")
+  return data.value()
+}
+
+test "templates answer `is` tests" {
+  assert_eq(page_of("{{{{ n is defined }}}} {{{{ missing is defined }}}} {{{{ missing is not defined }}}} {{{{ nothing is defined }}}}", some()), "true false true true")
+  assert_eq(page_of("{{{{ nothing is none }}}} {{{{ n is none }}}} {{{{ n is even }}}} {{{{ n is odd }}}} {{{{ n is divisibleby(3) }}}} {{{{ n is not divisibleby(4) }}}}", some()), "true false true false true true")
+  assert_eq(page_of("{{{{ s is string }}}} {{{{ s is number }}}} {{{{ n is number }}}} {{{{ s is sequence }}}} {{{{ n is mapping }}}}", some()), "true false true true false")
+  assert_eq(page_of("{{% if missing is defined %}}a{{% else %}}b{{% endif %}}", some()), "b")
+  assert(page_of("{{{{ s is even }}}}", some()).starts_with("error:"))
+  assert(page_of("{{{{ s is shiny }}}}", some()).starts_with("error:"))
+}
+
+test "a dash in a tag trims the blank space on that side" {
+  assert_eq(page_of("a \n  {{%- if true -%}}  \n b \n {{%- endif %}}  c", some()), "ab  c")
+  assert_eq(page_of("[ \n{{{{- n -}}}}\n ]", some()), "[6]")
+  assert_eq(page_of("x {{#- note -#}} y", some()), "xy")
+  assert_eq(page_of("{{{{ 0 - 1 }}}} |", some()), "-1 |")
+}
+
+test "templates extend and include by variable, and repeat a block with self" {
+  assert_eq(page_of("{{% extends layout %}}{{% block title %}}T{{% endblock %}}", some()), "(T)")
+  assert_eq(page_of("{{% extends 'base' %}}{{% block title %}}Mine{{% endblock %}}", some()), "<Mine|Mine>")
+  assert_eq(page_of("{{% include piece %}}/{{% include 'nope' ignore missing %}}/{{% include 'part' ignore missing %}}", some()), "part//part")
+  assert(page_of("{{% include 'nope' %}}", some()).starts_with("error:"))
+  assert_eq(page_of("{{% for x in xs %}}{{% endfor %}}{{% for c in list %}}{{{{ loop.index0 }}}}{{{{ loop.revindex }}}}{{{{ loop.length }}}};{{% endfor %}}", json.object(list_of_two())), "022;112;")
+}
+
+fn list_of_two() -> List<json.Member> {
+  var items = List<json.Value>.new()
+  items.push(json.Value.Int(1))
+  items.push(json.Value.Int(2))
+  var members = List<json.Member>.new()
+  members.push(json.member("list", json.Value.Arr(move items)))
+  return move members
+}

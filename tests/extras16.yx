@@ -1,0 +1,220 @@
+// `send_file`, subdomain blueprints and request contexts.
+import yoke
+import testing
+import std.json
+import std.fs
+
+const DIR: Text = "/tmp/yoke-extras16"
+
+struct Files {}
+
+fn show(_s: view Files, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.send_file(String.from(DIR), "data.txt", yoke.send_options())
+}
+
+fn fetch(_s: view Files, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var options = yoke.send_options()
+  options.as_attachment = true
+  options.mimetype = String.from("application/x-report")
+  options.max_age_s = 60
+  return c.send_file(String.from(DIR), "data.txt", move options)
+}
+
+fn whole(_s: view Files, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var options = yoke.send_options()
+  options.conditional = false
+  options.download_name = String.from("a.txt")
+  return c.send_file(String.from(DIR), "data.txt", move options)
+}
+
+fn outside(_s: view Files, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.send_file(String.from(DIR), "../yoke-extras16/data.txt", yoke.send_options())
+}
+
+impl yoke.Application for Files {
+  fn setup(view self, app: mut yoke.App<Files>) {
+    app.get("/show", "show", show)
+    app.get("/fetch", "fetch", fetch)
+    app.get("/whole", "whole", whole)
+    app.get("/outside", "outside", outside)
+  }
+}
+
+fn with_header(client: mut testing.Client<Files>, target: view String, name: view String, value: view String) -> yoke.Response {
+  var headers = List<(String, String)>.new()
+  headers.push((String.from(name), String.from(value)))
+  return client.request_with("GET", target, headers, "", "")
+}
+
+test "send_file sets the type, the disposition and the cache time" {
+  let _ = fs.create_dir_all(String.from(DIR))
+  let _ = fs.write("{DIR}/data.txt", "0123456789")
+  var client = testing.client(Files {}, yoke.configure("test secret of at least 32 bytes"))
+  let shown = client.get("/show")
+  assert_eq(shown.status, 200)
+  assert_eq(shown.body, "0123456789")
+  assert_eq(testing.header(shown, "Content-Type"), "text/plain; charset=utf-8")
+  assert_eq(testing.header(shown, "Content-Disposition"), "")
+  assert_eq(testing.header(shown, "Accept-Ranges"), "bytes")
+  assert(testing.header(shown, "Last-Modified").ends_with(" GMT"))
+  let fetched = client.get("/fetch")
+  assert_eq(testing.header(fetched, "Content-Type"), "application/x-report")
+  assert_eq(testing.header(fetched, "Content-Disposition"), "attachment; filename=\"data.txt\"")
+  assert_eq(testing.header(fetched, "Cache-Control"), "public, max-age=60")
+  assert_eq(testing.header(client.get("/whole"), "Content-Disposition"), "inline; filename=\"a.txt\"")
+  assert_eq(client.get("/outside").status, 404)
+}
+
+test "send_file answers conditional and range requests" {
+  let _ = fs.create_dir_all(String.from(DIR))
+  let _ = fs.write("{DIR}/data.txt", "0123456789")
+  var client = testing.client(Files {}, yoke.configure("test secret of at least 32 bytes"))
+  let first = client.get("/show")
+  let tag = testing.header(first, "ETag")
+  let stamp = testing.header(first, "Last-Modified")
+  assert_eq(with_header(client, "/show", "If-None-Match", tag).status, 304)
+  assert_eq(with_header(client, "/show", "If-Modified-Since", stamp).status, 304)
+  assert_eq(with_header(client, "/show", "If-Modified-Since", "Thu, 01 Jan 1970 00:00:00 GMT").status, 200)
+  let middle = with_header(client, "/show", "Range", "bytes=2-4")
+  assert_eq(middle.status, 206)
+  assert_eq(middle.body, "234")
+  assert_eq(testing.header(middle, "Content-Range"), "bytes 2-4/10")
+  assert_eq(with_header(client, "/show", "Range", "bytes=7-").body, "789")
+  assert_eq(with_header(client, "/show", "Range", "bytes=-3").body, "789")
+  assert_eq(with_header(client, "/show", "Range", "bytes=8-99").body, "89")
+  let past = with_header(client, "/show", "Range", "bytes=10-")
+  assert_eq(past.status, 416)
+  assert_eq(testing.header(past, "Content-Range"), "bytes */10")
+  assert_eq(with_header(client, "/show", "Range", "bytes=0-1,3-4").status, 200)
+  assert_eq(with_header(client, "/show", "Range", "bytes=4-2").status, 200)
+  var stale = List<(String, String)>.new()
+  stale.push((String.from("Range"), String.from("bytes=0-1")))
+  stale.push((String.from("If-Range"), String.from("\"other\"")))
+  assert_eq(client.request_with("GET", "/show", stale, "", "").status, 200)
+  assert_eq(with_header(client, "/whole", "Range", "bytes=2-4").status, 200)
+  assert_eq(with_header(client, "/whole", "If-None-Match", tag).status, 200)
+}
+
+test "static files answer ranges too" {
+  let _ = fs.create_dir_all(String.from(DIR))
+  let _ = fs.write("{DIR}/data.txt", "0123456789")
+  var cfg = yoke.configure("test secret of at least 32 bytes")
+  cfg.static_folder = String.from(DIR)
+  var client = testing.client(Files {}, move cfg)
+  let part = with_header(client, "/static/data.txt", "Range", "bytes=0-2")
+  assert_eq(part.status, 206)
+  assert_eq(part.body, "012")
+  assert_eq(testing.header(part, "X-Content-Type-Options"), "nosniff")
+}
+
+struct Sites {}
+
+fn root(_s: view Sites, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("root {c.url_for("admin.home")?} {c.url_with("tenant.home", "tenant", "acme")?} {c.external_url("admin.home", List<(String, String)>.new())?}"))
+}
+
+fn admin(_s: view Sites, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("admin {c.url_for("admin.home")?}"))
+}
+
+fn tenant(_s: view Sites, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("tenant {c.view_arg("tenant")} {c.url_for("tenant.home")?}"))
+}
+
+fn bad_label(_s: view Sites, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.url_with("tenant.home", "tenant", "evil.com/x")?))
+}
+
+fn admin_routes(app: mut yoke.App<Sites>) { app.get("/", "home", admin) }
+
+fn tenant_routes(app: mut yoke.App<Sites>) { app.get("/", "home", tenant) }
+
+impl yoke.Application for Sites {
+  fn setup(view self, app: mut yoke.App<Sites>) {
+    app.get("/", "root", root)
+    app.get("/bad", "bad", bad_label)
+    app.register_subdomain("admin", "", "admin", admin_routes)
+    app.register_subdomain("<tenant>", "", "tenant", tenant_routes)
+  }
+}
+
+fn at_host(client: mut testing.Client<Sites>, host: view String, target: view String) -> yoke.Response {
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("Host"), String.from(host)))
+  return client.request_with("GET", target, headers, "", "")
+}
+
+fn sites_config() -> yoke.Config {
+  var cfg = yoke.configure("test secret of at least 32 bytes")
+  cfg.server_name = String.from("example.com")
+  cfg.trusted_hosts.push(String.from(".example.com"))
+  return move cfg
+}
+
+test "a subdomain blueprint answers only on its host" {
+  var client = testing.client(Sites {}, sites_config())
+  assert_eq(at_host(client, "example.com", "/").body, "root //admin.example.com/ //acme.example.com/ http://admin.example.com/")
+  assert_eq(at_host(client, "Admin.Example.com:8080", "/").body, "admin /")
+  assert_eq(at_host(client, "acme.example.com", "/").body, "tenant acme /")
+  assert(at_host(client, "a.b.example.com", "/").body.starts_with("root "))
+  assert_eq(at_host(client, "example.com", "/bad").status, 500)
+  assert_eq(at_host(client, "other.org", "/").status, 400)
+  assert_eq(at_host(client, "evilexample.com", "/").status, 400)
+}
+
+struct Deep {}
+
+fn deep(_s: view Deep, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("")) }
+
+impl yoke.Application for Deep {
+  fn setup(view self, app: mut yoke.App<Deep>) { app.get("/<path:rest>", "rest", deep) }
+}
+
+test "a path value cannot move external_url to another host" {
+  var c = testing.request_context(Deep {}, yoke.configure("test secret of at least 32 bytes"), "GET", "/x")
+  var params = List<(String, String)>.new()
+  params.push((String.from("rest"), String.from("/evil.test")))
+  assert_eq(c.external_url("rest", params).unwrap_or(String.new()), "http://localhost//evil.test")
+}
+
+test "subdomain routes need server_name" {
+  match yoke.server_for(Sites {}, yoke.configure("test secret of at least 32 bytes")) {
+    Ok(_) => { assert(false) }
+    Err(problem) => { assert(problem.contains("server_name")) }
+  }
+}
+
+struct Mail {}
+
+fn greet(_s: view Mail, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("view ran")) }
+
+fn brand(_s: view Mail, c: mut yoke.Context, out: mut List<json.Member>) { out.push(json.member("brand", json.Value.Str(String.from("Acme")))) }
+
+impl yoke.Application for Mail {
+  fn setup(view self, app: mut yoke.App<Mail>) {
+    app.get("/user/<name>", "user", greet)
+    app.context_processor(brand)
+  }
+}
+
+test "a request context gives helpers and templates outside a request" {
+  var cfg = yoke.configure("test secret of at least 32 bytes")
+  cfg.server_name = String.from("shop.test")
+  var c = testing.request_context(Mail {}, move cfg, "GET", "/user/ada?lang=es")
+  assert_eq(c.view_arg("name"), "ada")
+  assert_eq(c.arg("lang").unwrap_or(String.new()), "es")
+  assert_eq(c.url_with("user", "name", "bob").unwrap_or(String.new()), "/user/bob")
+  let none = List<(String, String)>.new()
+  assert_eq(c.external_url("user", one_param()).unwrap_or(String.new()), "http://shop.test/user/bob")
+  let made = c.render_string("{{{{ brand }}}} {{{{ request.endpoint }}}}", json.record().value())
+  match made {
+    Ok(answer) => { assert_eq(answer.body, "Acme user") }
+    Err(_) => { assert(false) }
+  }
+}
+
+fn one_param() -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push((String.from("name"), String.from("bob")))
+  return move out
+}

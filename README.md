@@ -88,7 +88,11 @@ no leading dot, letters, digits and `._-`); `save_upload` never uses the client'
 ## Templates
 
 `{{ a.b }}`, `{{ a['b'] }}`, `url_for('name', k=expr)`, `if`/`elif`/`else`, `for` (with `else`, `loop.index`,
-`loop.first`, `loop.last`), `set`, `extends`, `block` with `{{ super() }}`, `include` and comments.
+`loop.index0`, `loop.revindex`, `loop.length`, `loop.first`, `loop.last`), `set`, `extends`, `block` with
+`{{ super() }}` and `{{ self.name() }}`, `include` (also `ignore missing`) and comments. `extends` and `include`
+take a quoted name or a variable. `{%-`, `-%}`, `{{-` and `-}}` trim the blank space on that side. Tests:
+`x is [not] defined`, `none`, `even`, `odd`, `divisibleby(n)`, `string`, `number`, `mapping`, `sequence`, `true`,
+`false`.
 Expressions have `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not`, `and`, `or`. Filters can be chained:
 `upper`, `lower`, `capitalize`, `title`, `trim`, `length`, `first`, `last`, `reverse`, `join(', ')`,
 `default('-')` (for a missing value), `replace('a', 'b')`, `truncate(80)`, `urlencode`, `striptags`, `int`, `abs`, `string`,
@@ -123,6 +127,40 @@ Run `bash check.sh` from the package root for all of them.
   TLS; a proxy in front does.
 - The server listens on loopback. The library omits a reloader and debugger. The blog ships its own CLI and keeps
   accounts and posts in memory.
+
+## Files
+
+`c.send_from_directory(dir, name, download_name)` and `c.send_file(dir, name, options)` refuse `..`, hidden names
+and symbolic links. Both, and `/static/`, send `ETag` and `Last-Modified`, answer 304, and serve one `Range`
+(206, or 416 when it starts past the end; several ranges get the whole file). Files are read into memory, at most
+16 MiB each.
+
+```
+var options = yoke.send_options()
+options.as_attachment = true          // name of the file, or options.download_name
+options.mimetype = String.from("text/csv; charset=utf-8")
+options.max_age_s = 3600              // Cache-Control: public, max-age=3600
+return c.send_file("reports", "june.csv", move options)
+```
+
+## Subdomains and request contexts
+
+```
+cfg.server_name = String.from("example.com")
+cfg.trusted_hosts.push(String.from(".example.com"))       // the site and its subdomains
+
+app.register_subdomain("admin", "", "admin", admin_routes)       // admin.example.com only
+app.register_subdomain("<tenant>", "", "tenant", tenant_routes)  // c.view_arg("tenant")
+```
+
+Routes without a subdomain answer on every host; a route of the request's subdomain wins over them. `url_for`
+from another host gives `//admin.example.com/..` (for `<tenant>`, pass `tenant`). The session cookie stays
+per host. Streaming and WebSocket routes work in subdomains too.
+
+`yoke.request_context(app, cfg, "GET", "/user/ada", headers)` is Flask's `app.test_request_context` and the way to
+use `url_for`, `external_url` and templates from a script or a job (`testing.request_context` in tests). Request
+hooks and views do not run and the session is not saved. There is no global `current_app`: a view and its helpers
+receive the application and the context as parameters.
 
 ## Blueprints and hooks
 
@@ -280,10 +318,10 @@ In tests, read the session through a view: `session_transaction` and `session_va
 
 | Area | Covered | Pending |
 |---|---|---|
-| Routing | verbs, `int`/`float`/`uuid`/`path` converters and converters of your own, nested blueprints, `url_value_preprocessor`, `url_defaults`, `OPTIONS`, external URLs, `_anchor` | strict slashes (a final slash is optional), subdomain rules |
-| Views | functions, view classes, error handlers (by class, status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers |
-| Request and response | args, form, files, JSON, headers, cookies, downloads, host, trusted hosts, proxy headers, remote address | |
-| Templates | inheritance, include, macros, `call` blocks, filters (and your own), globals, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category | |
+| Routing | verbs, `int`/`float`/`uuid`/`path` converters and converters of your own, nested blueprints, `url_value_preprocessor`, `url_defaults`, `OPTIONS`, external URLs, `_anchor`, subdomain blueprints | strict slashes (a final slash is optional), `host_matching` |
+| Views | functions, view classes, error handlers (by class, status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers, global `current_app`, `teardown_appcontext` |
+| Request and response | args, form, files, JSON, headers, cookies, downloads, `send_file` (type, disposition, `ETag`, `Last-Modified`, one `Range`), request contexts outside a request, host, trusted hosts, proxy headers, remote address | |
+| Templates | inheritance, include, macros, `call` blocks, filters (and your own), globals, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category, `is` tests, whitespace control, `self.block()` | `namespace`, tests of your own, scoped and required blocks |
 | Sessions and flashing | signed cookie session, server-side sessions in a `std.sql` file with id renewal, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface, other session backends |
 | Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |
 | Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, reloader, debugger (Yerux is compiled) |

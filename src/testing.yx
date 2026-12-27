@@ -77,6 +77,15 @@ pub fn live<S: yoke.Application>(app: S, cfg: yoke.Config, visit: shared fn(Int)
   return move seen
 }
 
+/// `test_request_context`: the context of a request that is not sent, to try helpers and templates on their own.
+pub fn request_context<S: yoke.Application>(app: S, cfg: yoke.Config, method: view String, target: view String) -> yoke.Context {
+  let none = List<(String, String)>.new()
+  match yoke.request_context(move app, move cfg, method, target, none) {
+    Ok(made) => { return move made }
+    Err(problem) => { panic(problem) }
+  }
+}
+
 /// A header of an answer, "" when it is not there.
 pub fn header(answer: view server.Response, name: view String) -> String {
   for i in 0..answer.headers.len() {
@@ -101,8 +110,14 @@ impl < S: yoke.Application > Client<S> {
 
   /// A request with extra headers, such as `X-CSRF-Token`.
   fn request_with(mut self, method: view String, target: view String, headers: view List<(String, String)>, content_type: view String, body: view String) -> server.Response {
-    var raw = String.from("{method} {target} HTTP/1.1\r\nHost: localhost\r\n")
-    for i in 0..headers.len() { raw.push_str("{headers.at(i).0}: {headers.at(i).1}\r\n") }
+    var host = String.from("localhost")
+    for i in 0..headers.len() {
+      if headers.at(i).0.to_lower().eq("host") { host = headers.at(i).1.clone() }
+    }
+    var raw = String.from("{method} {target} HTTP/1.1\r\nHost: {host}\r\n")
+    for i in 0..headers.len() {
+      if !headers.at(i).0.to_lower().eq("host") { raw.push_str("{headers.at(i).0}: {headers.at(i).1}\r\n") }
+    }
     if self.cookies.len() > 0 {
       raw.push_str("Cookie: ")
       for i in 0..self.cookies.len() {
