@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.0
+
 - `c.send_file(directory, name, yoke.send_options())`: a chosen media type, `inline` or `attachment`,
   `Cache-Control: max-age`, and the path rules of `send_from_directory`.
 - Files (`send_file`, `send_from_directory` and `/static/`) now send `Last-Modified` and `Accept-Ranges`, answer

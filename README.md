@@ -10,7 +10,7 @@ A web microframework over `std.http.server`, in the style of Flask. Install Yeru
 
 ```toml
 [dependencies]
-yoke = { git = "https://github.com/yerux-lang/yoke.git", tag = "v1.1.1" }
+yoke = { git = "https://github.com/yerux-lang/yoke.git", tag = "v1.2.0" }
 ```
 
 ```yerux
@@ -26,7 +26,7 @@ fn hello(self: view Hello, c: mut yoke.Context) -> Result<yoke.Response, yoke.Ab
 fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or more, kept out"), 5000) }
 ```
 
-Current version: **1.1.1** ([changes](CHANGELOG.md)).
+Current version: **1.2.0** ([changes](CHANGELOG.md)).
 
 ## API reference
 
