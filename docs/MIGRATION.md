@@ -13,6 +13,7 @@ Use Yerux 3.5.0 or newer (the panic boundary needs `std.recover`).
 | 0.7.1 | answers that carry a session or a cookie are sent with `Cache-Control: no-store` | nothing |
 | 1.0 | `Config` has new fields (`values`, `trusted_hosts`, `trust_proxy`) | build it with `yoke.configure`, not a struct literal |
 | 1.0 | `run` of the command line takes `--host` and `--port` too | nothing |
+| 1.2.1 | streaming routes check `trusted_hosts`, and at most `max_streams` (32) streams are open at once (security) | list your hosts; raise `max_streams` if you need more |
 
 If your application uses Yurt's engine through `yoke_sql`, read
 [Yurt's migration guide](https://github.com/yerux-lang/yurt/blob/main/docs/MIGRATION.md): `db.open` refuses a

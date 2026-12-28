@@ -1,11 +1,19 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
 
-- Security: streaming routes now check `trusted_hosts` (a request for another host got the stream), and what refuses
-  a stream (hooks, errors, 400, 503) carries the security headers.
-- Security: at most `Config.max_streams` (32) streams are open at once, 503 beyond it, and `run` starts a thread for
-  each. With the default four workers, four open streams blocked the whole application.
+Security release: update if you use `app.stream`.
+
+- Security: streaming routes did not check `trusted_hosts` (a request for another host got the stream), and what
+  refused a stream carried no security headers.
+- Security: open streams had no limit, so with the default four workers four of them blocked the whole application.
+
+Changes of behaviour:
+
+- At most `Config.max_streams` (32, 1 to 256 in a settings file) streams are open at once, 503 beyond it, and `run`
+  starts that many more threads when there are streaming routes. With `server_for` and your own server, keep it below
+  the number of workers.
+- A stream asked for a host outside `trusted_hosts` is answered 400.
 - New: `c.start_stream(out, status, content_type)` starts a stream with the security headers; a plain `out.start`
   still sends none, so use it in your streaming views.
 
