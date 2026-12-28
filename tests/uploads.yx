@@ -1,0 +1,31 @@
+import yoke
+import std.crypto
+import std.fs
+import std.http.server
+import std.path
+
+test "a large upload is saved under a generated private name" {
+  let suffix = crypto.random_hex(8).unwrap()
+  let directory = "/tmp/yoke-upload-{suffix}"
+  let _ = fs.create_dir_all(directory).unwrap()
+  var data = String.new()
+  for _ in 0..262144 { data.push_str("upload-") }
+  let part = server.Part {
+    name: String.from("attachment"),
+    filename: String.from("../../report (final).bin"),
+    content_type: String.from("application/octet-stream"),
+    data: data.clone(),
+  }
+  var name = String.new()
+  match yoke.save_upload(part, directory, 2097152) {
+    Ok(saved) => { name.push_str(saved) },
+    Err(_) => { panic("the upload was refused") },
+  }
+  assert(name.len() == 32 && !name.contains("/") && !name.contains("\\"))
+  let saved_path = path.join(directory, name)
+  assert(fs.read_to_string(saved_path).unwrap().eq(data))
+  assert(yoke.save_upload(part, directory, 1024).is_err())
+  let entries = fs.read_dir(directory).unwrap()
+  assert(entries.len() == 1 && entries.at(0).eq(name))
+  let _ = fs.remove_dir_all(directory)
+}

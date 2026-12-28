@@ -138,6 +138,15 @@ test "a body over max_body is refused with 413" {
   assert(seen.len() == 1 && seen.at(0).eq("HTTP/1.1 413"))
 }
 
+test "the total multipart body is refused at max_body" {
+  var c = testing.client(site(), limited())
+  var fields = List<(String, String)>.new()
+  var files = List<(String, String, String)>.new()
+  files.push((String.from("file"), String.from("large.bin"), String.from("0123456789abcdef")))
+  let over = c.post_multipart("/save", fields, files)
+  assert(over.status == 413 && !over.body.contains("saved"))
+}
+
 fn greet(app: view Site, args: view List<String>) -> Int {
   if !app.name.eq("shop") { return 90 }
   if args.len() > 0 && !args.at(0).eq("ann") { return 91 }
