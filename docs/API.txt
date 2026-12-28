@@ -122,6 +122,7 @@ yoke: Context.fn set_g(mut self, name: view String, value: json.Value)
 yoke: Context.fn set_signed_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort>
 yoke: Context.fn setting(view self, name: view String) -> Option<String>
 yoke: Context.fn signed_cookie(view self, name: view String) -> Option<String>
+yoke: Context.fn start_stream(view self, out: mut server.Stream, status: Int, content_type: view String) -> Bool
 yoke: Context.fn url_for(view self, endpoint: view String) -> Result<String, Abort>
 yoke: Context.fn url_params(view self, endpoint: view String, params: view List < (String, String) >) -> Result<String, Abort>
 yoke: Context.fn url_with(view self, endpoint: view String, name: view String, value: view String) -> Result<String, Abort>

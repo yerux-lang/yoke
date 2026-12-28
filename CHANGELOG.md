@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Security: streaming routes now check `trusted_hosts` (a request for another host got the stream), and what refuses
+  a stream (hooks, errors, 400, 503) carries the security headers.
+- Security: at most `Config.max_streams` (32) streams are open at once, 503 beyond it, and `run` starts a thread for
+  each. With the default four workers, four open streams blocked the whole application.
+- New: `c.start_stream(out, status, content_type)` starts a stream with the security headers; a plain `out.start`
+  still sends none, so use it in your streaming views.
+
 ## 1.2.0
 
 - `c.send_file(directory, name, yoke.send_options())`: a chosen media type, `inline` or `attachment`,

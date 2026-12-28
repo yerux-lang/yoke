@@ -1,0 +1,182 @@
+// Streaming routes get the same protections as the others: trusted hosts, security headers and a cap on how many
+// are open at once.
+import yoke
+import testing
+import std.io
+import std.net
+
+const SECRET: Text = "a test secret at least thirty-two bytes long"
+
+struct Site { name: String }
+
+fn home(_site: view Site, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("home"))
+}
+
+// one event, then open until the client leaves or the server stops (two seconds at most)
+fn ticks(_site: view Site, _c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
+  if !out.start(200, "text/event-stream") { return Ok(false) }
+  var rounds = 0
+  while out.open() && rounds < 40 {
+    if !out.event("tick", "{rounds}") { break }
+    io.sleep_ms(50)
+    rounds = rounds + 1
+  }
+  return Ok(true)
+}
+
+fn short(_site: view Site, _c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
+  let _ = out.start(200, "text/plain")
+  let _ = out.send("data")
+  return Ok(true)
+}
+
+fn refused(_site: view Site, _c: mut yoke.Context, _out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
+  return Err(yoke.abort(403))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/", "home", home)
+    app.stream("/ticks", "ticks", ticks)
+    app.stream("/short", "short", short)
+    app.stream("/refused", "refused", refused)
+  }
+}
+
+fn site() -> Site { return Site { name: String.from("s") } }
+
+fn hosted() -> yoke.Config {
+  var cfg = yoke.configure(SECRET)
+  cfg.trusted_hosts.push(String.from("example.org"))
+  return move cfg
+}
+
+test "an untrusted host gets no stream" {
+  var c = testing.client(site(), hosted())
+  let answer = c.get("/short")
+  assert(answer.status == 400 && !answer.body.contains("data"))
+}
+
+// a connection that sent `GET path`; the caller reads it
+fn ask(port: Int, path: view String, host: view String) -> net.TcpStream {
+  let stream = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let _ = net.set_read_timeout(stream, 1500)
+  let _ = net.write(stream, "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+  return move stream
+}
+
+fn read_some(stream: view net.TcpStream) -> String {
+  match net.read(stream, 4096) {
+    Ok(found) => { return String.from(found) }
+    Err(_) => { return String.from("nothing") }
+  }
+}
+
+fn refusals(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  let first = ask(port, String.from("/refused"), String.from("localhost"))
+  seen.push(read_some(first))
+  let second = ask(port, String.from("/ticks"), String.from("evil.example"))
+  seen.push(read_some(second))
+  return move seen
+}
+
+test "what refuses a stream carries the security headers" {
+  var cfg = yoke.configure(SECRET)
+  cfg.trusted_hosts.push(String.from("localhost"))
+  let seen = testing.live(site(), move cfg, refusals)
+  for i in 0..seen.len() {
+    assert(seen.at(i).contains("X-Content-Type-Options: nosniff"))
+    assert(seen.at(i).contains("X-Frame-Options: SAMEORIGIN"))
+  }
+  assert(seen.at(0).starts_with("HTTP/1.1 403"))
+  assert(seen.at(1).starts_with("HTTP/1.1 400"))
+}
+
+// with the default configuration: as many open streams as workers, then an ordinary request
+fn crowded(port: Int) -> List<String> {
+  var open = List<net.TcpStream>.new()
+  for _ in 0..4 {
+    let stream = ask(port, String.from("/ticks"), String.from("localhost"))
+    let _ = read_some(stream)
+    open.push(move stream)
+  }
+  var seen = List<String>.new()
+  let ordinary = ask(port, String.from("/"), String.from("localhost"))
+  seen.push(read_some(ordinary))
+  return move seen
+}
+
+test "open streams do not take the workers of ordinary requests" {
+  let seen = testing.live(site(), yoke.configure(SECRET), crowded)
+  assert(seen.at(0).starts_with("HTTP/1.1 200"))
+}
+
+struct Headed { name: String }
+
+impl yoke.Application for Headed {
+  fn setup(view self, app: mut yoke.App<Headed>) {
+    app.stream("/headed", "headed", |_state, c, out| {
+      if !c.start_stream(out, 200, "text/event-stream") { return Ok(false) }
+      let _ = out.event("tick", "0")
+      return Ok(true)
+    })
+    app.stream("/hold", "hold", |_state, c, out| {
+      if !c.start_stream(out, 200, "text/event-stream") { return Ok(false) }
+      var rounds = 0
+      while out.open() && rounds < 40 {
+        if !out.event("tick", "{rounds}") { break }
+        io.sleep_ms(50)
+        rounds = rounds + 1
+      }
+      return Ok(true)
+    })
+  }
+}
+
+fn headed_app() -> Headed { return Headed { name: String.from("h") } }
+
+fn started(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  let stream = ask(port, String.from("/headed"), String.from("localhost"))
+  var text = String.new()
+  for _ in 0..10 {
+    match net.read(stream, 4096) {
+      Ok(found) => {
+        if found.is_empty() { break }
+        text.push_str(found)
+      }
+      Err(_) => { break }
+    }
+  }
+  seen.push(move text)
+  return move seen
+}
+
+test "start_stream sends the security headers before the events" {
+  let seen = testing.live(headed_app(), yoke.configure(SECRET), started)
+  assert(seen.at(0).starts_with("HTTP/1.1 200"))
+  assert(seen.at(0).contains("Content-Type: text/event-stream"))
+  assert(seen.at(0).contains("X-Content-Type-Options: nosniff"))
+  assert(seen.at(0).contains("data: 0"))
+  var c = testing.client(headed_app(), yoke.configure(SECRET))
+  assert(c.get("/headed").body.contains("data: 0"))
+}
+
+fn second(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  let first = ask(port, String.from("/hold"), String.from("localhost"))
+  seen.push(read_some(first))
+  let another = ask(port, String.from("/hold"), String.from("localhost"))
+  seen.push(read_some(another))
+  return move seen
+}
+
+test "a stream over max_streams gets 503" {
+  var cfg = yoke.configure(SECRET)
+  cfg.max_streams = 1
+  let seen = testing.live(headed_app(), move cfg, second)
+  assert(seen.at(0).starts_with("HTTP/1.1 200"))
+  assert(seen.at(1).starts_with("HTTP/1.1 503") && seen.at(1).contains("Retry-After: 1"))
+}

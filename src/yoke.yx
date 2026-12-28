@@ -429,6 +429,9 @@ pub struct Config {
   access_log: Bool,
   /// WebSocket connections open at once; `run` starts a thread for each besides the ones for requests
   max_sockets: Int,
+  /// streaming views running at once, 503 beyond it; `run` starts a thread for each, as for sockets. Behind a server
+  /// of your own keep it below its workers
+  max_streams: Int,
   /// the application's own settings, as the other keys of Flask's `app.config`; see `set` and `c.setting`
   values: List<(String, String)>,
   /// the site's own host, such as "example.com", without the port: needed by `register_subdomain`
@@ -472,6 +475,7 @@ pub fn configure(secret_key: view String) -> Config {
     log_level: String.from("info"),
     access_log: false,
     max_sockets: 32,
+    max_streams: 32,
     values: List<(String, String)>.new(),
     server_name: String.new(),
     trusted_hosts: List<String>.new(),
@@ -482,7 +486,7 @@ pub fn configure(secret_key: view String) -> Config {
   }
 }
 
-struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String>, max_streams: Option<Int> }
 
 derive FromConfig for FileSettings
 
@@ -496,6 +500,13 @@ fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
   if found.write_timeout_ms.unwrap_or(c.write_timeout_ms) <= 0 { return Err("write_timeout_ms must be positive") }
   if found.idle_timeout_ms.unwrap_or(c.idle_timeout_ms) <= 0 { return Err("idle_timeout_ms must be positive") }
   match found.workers { Some(value) => { c.workers = value } None => {} }
+  match found.max_streams {
+    Some(value) => {
+      if value < 1 || value > 256 { return Err("max_streams is 1 to 256") }
+      c.max_streams = value
+    }
+    None => {}
+  }
   match found.queue { Some(value) => { c.queue = value } None => {} }
   match found.read_timeout_ms { Some(value) => { c.read_timeout_ms = value } None => {} }
   match found.write_timeout_ms { Some(value) => { c.write_timeout_ms = value } None => {} }
@@ -887,7 +898,8 @@ impl < S > App<S> {
   /// A route whose answer is written piece by piece, for server-sent events and long downloads: `view_fn` calls
   /// `out.start` and then `send` or `event` while `out.open()`. GET only. The request hooks run first; if one
   /// answers or aborts, only its status, content type and body reach the client. Nothing written to the session
-  /// or the cookies is kept, and each open stream occupies one worker of the server.
+  /// or the cookies is kept. `Config.trusted_hosts` holds here too, at most `Config.max_streams` run at once, and
+  /// each occupies one worker of the server. Begin with `c.start_stream` to send the security headers.
   fn stream(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>) {
     let id = self.views.len()
     self.route("GET", rule, endpoint, |state, c| { return Err(abort(500)) })
@@ -1132,6 +1144,8 @@ pub struct Context {
   settings: List<(String, String)>,
   trust_proxy: Bool,
   url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>,
+  /// in a streaming view, the security headers that `start_stream` sends
+  stream_headers: List<(String, String)>,
 }
 
 fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -1149,6 +1163,12 @@ fn or_empty(found: Option<String>) -> String {
 }
 
 impl Context {
+  /// `out.start` with the security headers of the other answers (`Config.security_headers`), which `out.start` alone
+  /// can not send. Call it instead of `out.start`, once, from a streaming view; false when the client has gone.
+  fn start_stream(view self, out: mut server.Stream, status: Int, content_type: view String) -> Bool {
+    return write_head(out, status, content_type, self.stream_headers, "Cache-Control: no-cache\r\n")
+  }
+
   /// A setting of the application (`Config.set`).
   fn setting(view self, name: view String) -> Option<String> { return first(self.settings, name) }
 
@@ -1817,9 +1837,18 @@ pub struct Server<S> {
   /// the routes that upgrade to a WebSocket, and how many are open
   sockets: server.Router,
   open_sockets: Atomic<Int>,
+  open_streams: Shared<Atomic<Int>>,
   has_sockets: Bool,
+  has_streams: Bool,
   /// whether some routes belong to a subdomain
   has_hosts: Bool,
+}
+
+// a place among the open streams, given back by the destructor, also when a panic unwinds the view
+struct OpenStream { count: Shared<Atomic<Int>> }
+
+impl Drop for OpenStream {
+  fn drop(mut self) { let _ = self.count.get().add(0 - 1) }
 }
 
 pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String> {
@@ -1840,7 +1869,7 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
   for i in 0..built.sock_patterns.len() { sockets.add_owned("GET", built.sock_patterns.at(i), i) }
   var store: Option<Locked<sessions.Store>> = None
   if !cfg.session_database.is_empty() { store = Some(Locked.new(sessions.open(cfg.session_database)?)) }
-  return Ok(Server { core: Shared.new(Core { app: move app, cfg: move cfg, templates: Shared.new(move templates), store: move store }), streaming: move streaming, sockets: move sockets, open_sockets: Atomic<Int>.new(0), has_sockets: !built.sock_patterns.is_empty(), has_hosts: built.has_hosts })
+  return Ok(Server { core: Shared.new(Core { app: move app, cfg: move cfg, templates: Shared.new(move templates), store: move store }), streaming: move streaming, sockets: move sockets, open_sockets: Atomic<Int>.new(0), open_streams: Shared.new(Atomic<Int>.new(0)), has_streams: !built.stream_patterns.is_empty(), has_sockets: !built.sock_patterns.is_empty(), has_hosts: built.has_hosts })
 }
 
 impl < S: Application > Core<S> {
@@ -1960,6 +1989,7 @@ impl < S: Application > Core<S> {
       templates: self.templates.clone(),
       filters: template.filter_set(),
       secret: self.cfg.secret_key.clone(),
+      stream_headers: List<(String, String)>.new(),
       secure_cookies: self.cfg.secure_cookies,
       session_id: move session_id,
       session_renewed: false,
@@ -2179,13 +2209,48 @@ fn trusted(cfg: view Config, req: view server.Request) -> Bool {
   return false
 }
 
-// an answer that was made whole, sent through a stream: its headers other than the content type are lost
-fn send_whole(out: mut server.Stream, answer: view Response) {
-  var kind = String.from("text/plain; charset=utf-8")
-  for i in 0..answer.headers.len() {
-    if answer.headers.at(i).0.to_lower().eq("content-type") { kind = answer.headers.at(i).1.clone() }
+// a header name or value on one line
+fn one_line(text: view String) -> String {
+  var out = String.new()
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b == 13 || b == 10 || b == 0 { out.push_byte(32) } else { out.push_byte(b) }
   }
-  if out.start(answer.status, kind) { let _ = out.send(answer.body) }
+  return move out
+}
+
+// The head of an answer written on a stream, with `headers`, which `Stream.start` has no room for. The test client has
+// no connection and takes only the status and the content type.
+fn write_head(out: mut server.Stream, status: Int, kind: view String, headers: view List<(String, String)>, more: view String) -> Bool {
+  out.status = status
+  out.content_type = kind.clone()
+  if out.conn.is_none() { return true }
+  var head = String.from("HTTP/1.1 {status} {server.reason(status)}\r\nServer: yerux\r\nContent-Type: {one_line(kind)}\r\n")
+  for i in 0..headers.len() { head.push_str("{one_line(headers.at(i).0)}: {one_line(headers.at(i).1)}\r\n") }
+  head.push_str(more)
+  head.push_str("Connection: close\r\n\r\n")
+  return out.write(head)
+}
+
+// an answer that was made whole, sent through a stream: of its headers, the content type and the security ones
+fn send_whole(cfg: view Config, out: mut server.Stream, made: view Response, https: Bool) {
+  var kind = String.from("text/plain; charset=utf-8")
+  for i in 0..made.headers.len() {
+    if made.headers.at(i).0.to_lower().eq("content-type") { kind = made.headers.at(i).1.clone() }
+  }
+  var secured = server.empty(made.status)
+  add_security_headers(cfg, secured, https)
+  if made.status == 503 { server.add_header(secured, "Retry-After", "1") }
+  if write_head(out, made.status, kind, secured.headers, "Content-Length: {made.body.len()}\r\n") { let _ = out.send(made.body) }
+}
+
+// the security headers of an answer, on their own
+fn security_headers(cfg: view Config, https: Bool) -> List<(String, String)> {
+  var made = server.empty(200)
+  add_security_headers(cfg, made, https)
+  var out = List<(String, String)>.new()
+  for i in 0..made.headers.len() { out.push((made.headers.at(i).0.clone(), made.headers.at(i).1.clone())) }
+  return move out
 }
 
 impl < S: Application > Core<S> {
@@ -2419,6 +2484,8 @@ impl < S: Application > server.Handler for Server<S> {
 
   fn streams(view self, req: view server.Request) -> Bool {
     if !req.method.eq("GET") { return false }
+    // an untrusted host gets the 400 of `handle`, not a stream
+    if !trusted(self.core.get().cfg, req) { return false }
     match self.streaming.route(req) {
       Found(found) => { return !self.has_hosts || self.hosted_stream(req) }
       _ => { return false }
@@ -2426,11 +2493,19 @@ impl < S: Application > server.Handler for Server<S> {
   }
 
   fn stream(view self, req: view server.Request, out: mut server.Stream) {
+    let before = self.open_streams.get().add(1)
+    let place = OpenStream { count: self.open_streams.clone() }
+    if before >= self.core.get().cfg.max_streams {
+      send_whole(self.core.get().cfg, out, server.text(503, "too many open streams"), false)
+      return
+    }
     var app = self.core.get().build(req)
     var c = match self.core.get().begin(app, req, true) {
       Ok(found) => { move found }
-      Err(problem) => { send_whole(out, error_page(problem)); return }
+      Err(problem) => { send_whole(self.core.get().cfg, out, error_page(problem), false); return }
     }
+    let https = self.core.get().cfg.secure_cookies && c.scheme().eq("https")
+    c.stream_headers = security_headers(self.core.get().cfg, https)
     let started = time.monotonic_ns()
     var answer = server.empty(200)
     var whole = false
@@ -2480,10 +2555,10 @@ impl < S: Application > server.Handler for Server<S> {
       }
     }
     if !whole {
-      if out.status == 0 { let _ = out.start(200, "text/plain; charset=utf-8") }
+      if out.status == 0 { let _ = c.start_stream(out, 200, "text/plain; charset=utf-8") }
       answer = server.empty(out.status)
     } else {
-      send_whole(out, answer)
+      send_whole(self.core.get().cfg, out, answer, https)
     }
     self.core.get().finish(app, c, answer, started)
   }
@@ -2536,6 +2611,7 @@ pub fn serve_on<S: Application>(app: S, cfg: Config, listener: view net.TcpListe
   limits.idle_timeout_ms = cfg.idle_timeout_ms
   let made = server_for(move app, move cfg)?
   if made.has_sockets { limits.workers = limits.workers + made.core.get().cfg.max_sockets }
+  if made.has_streams { limits.workers = limits.workers + made.core.get().cfg.max_streams }
   let _ = server.serve(listener, Shared.new(move made), limits, stop)
   return Ok(true)
 }

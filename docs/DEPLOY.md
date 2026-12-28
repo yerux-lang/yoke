@@ -55,7 +55,9 @@ One process serves with a fixed set of threads. The settings, as fields of `Conf
 | `max_body` | 1048576 | largest body, then 413 |
 
 At most about `workers * (1 + queue)` connections are accepted at once; the rest wait, unaccepted, in the system's
-backlog. A route table with WebSocket routes adds `max_sockets` threads.
+backlog. A route table with WebSocket routes adds `max_sockets` threads, and one with streaming routes adds `max_streams`
+(32): at most that many streams are open at once, the next gets 503. If you serve `server_for` with limits of your
+own, keep `max_streams` below `workers`.
 
 ### Stopping in order
 

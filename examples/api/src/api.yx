@@ -209,7 +209,7 @@ fn watch_tasks(self: view Api, c: mut yoke.Context, out: mut yoke.Stream) -> Res
   if !asked.is_empty() && (!asked.parse_int(seconds) || seconds < 0 || seconds > 300) {
     return Err(yoke.abort_with(422, "seconds: 0 to 300"))
   }
-  let _ = out.start(200, "text/event-stream")
+  let _ = c.start_stream(out, 200, "text/event-stream")
   let until = time.monotonic_ns() + seconds * 1000000000
   var seen = -1
   while out.open() {

@@ -81,7 +81,7 @@ fn download(self: view Kitchen, c: mut yoke.Context) -> Result<yoke.Response, yo
 // ── server-sent events ──
 
 fn countdown(self: view Kitchen, c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
-  let _ = out.start(200, "text/event-stream")
+  let _ = c.start_stream(out, 200, "text/event-stream")
   var left = 3
   while left > 0 && out.open() {
     let _ = out.event("tick", "{left}")

@@ -100,7 +100,7 @@ for markup you made yourself.
 
 ```yerux
 fn countdown(self: view Kitchen, c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
-  let _ = out.start(200, "text/event-stream")
+  let _ = c.start_stream(out, 200, "text/event-stream")
   while out.open() { let _ = out.event("tick", "1") }
   return Ok(true)
 }

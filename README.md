@@ -183,7 +183,7 @@ before the view and in reverse after it. The error handler of the closest bluepr
 
 ```yerux
 fn ticks(self: view Site, c: mut yoke.Context, out: mut yoke.Stream) -> Result<Bool, yoke.Abort> {
-  let _ = out.start(200, "text/event-stream")
+  let _ = c.start_stream(out, 200, "text/event-stream")
   while out.open() {
     if !out.event("tick", "now") { break }
     time.sleep_ms(1000)
@@ -194,9 +194,11 @@ fn ticks(self: view Site, c: mut yoke.Context, out: mut yoke.Stream) -> Result<B
 app.stream("/ticks", "ticks", ticks)
 ```
 
-A stream is a GET. The request hooks run first, so the same checks protect it, but a streamed answer carries
-only a status and a content type: no cookies, no session changes, no other headers (a hook's redirect would
-lose its `Location`, so abort with 401 instead). Each open stream holds one of the server's workers.
+A stream is a GET. `trusted_hosts` and the request hooks apply to it, so the same checks protect it, but a streamed
+answer carries only a status, a content type and the security headers: no cookies, no session changes, no other
+headers (a hook's redirect would lose its `Location`, so abort with 401 instead). Begin with `c.start_stream`:
+plain `out.start` can not send the security headers. Each open stream holds one worker; at most `max_streams` (32)
+are open at once, one more gets 503, and `yoke.run` starts that many threads besides the ones for requests.
 
 ## Testing sessions and tokens
 
@@ -319,7 +321,7 @@ In tests, read the session through a view: `session_transaction` and `session_va
 | Area | Covered | Pending |
 |---|---|---|
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters and converters of your own, nested blueprints, `url_value_preprocessor`, `url_defaults`, `OPTIONS`, external URLs, `_anchor`, subdomain blueprints | strict slashes (a final slash is optional), `host_matching` |
-| Views | functions, view classes, error handlers (by class, status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers on streamed answers, global `current_app`, `teardown_appcontext` |
+| Views | functions, view classes, error handlers (by class, status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers of your own on streamed answers, global `current_app`, `teardown_appcontext` |
 | Request and response | args, form, files, JSON, headers, cookies, downloads, `send_file` (type, disposition, `ETag`, `Last-Modified`, one `Range`), request contexts outside a request, host, trusted hosts, proxy headers, remote address | |
 | Templates | inheritance, include, macros, `call` blocks, filters (and your own), globals, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category, `is` tests, whitespace control, `self.block()` | `namespace`, tests of your own, scoped and required blocks |
 | Sessions and flashing | signed cookie session, server-side sessions in a `std.sql` file with id renewal, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface, other session backends |
