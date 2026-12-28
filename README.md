@@ -276,8 +276,10 @@ every error without a handler of its own, and `blueprint_any_errorhandler` does 
 Errors of your own classes, as `errorhandler(PaymentError)`: a view returns
 `yoke.abort_class("payment", 402, "card refused")` and `app.errorhandler_for("payment", view)` (or
 `blueprint_errorhandler_for`) answers it, before any handler of the status. `yoke.error_class` and
-`yoke.error_message` read the error. `c.remote_addr()` is the address of the client; with `trust_proxy`, the one the
-proxy added to `X-Forwarded-For`.
+`yoke.error_message` read the error. An error handler that returns `text` / `html` / `jsonify` keeps the abort
+status; one that returns another status (`make_response`, `status`, `jsonify_status`) or a redirect
+(`redirect`, `redirect_with`, or `Err(redirect_instead(..))`) is served as returned.
+`c.remote_addr()` is the address of the client; with `trust_proxy`, the one the proxy added to `X-Forwarded-For`.
 
 ## Application factory
 

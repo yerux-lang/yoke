@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Error handlers may change the status or redirect. An answer that still has status 200 (`text`, `html`,
+  `jsonify`) keeps the abort status, so existing handlers stay the same. A handler that returns
+  `redirect` / `redirect_with` / `make_response` / `status` / `jsonify_status`, or `Err(redirect_instead(..))`,
+  is honoured as returned.
+
 ## 1.3.0
 
 Requires Yerux 3.11.0 or newer (`Stream.add_header` of `std.http.server`).

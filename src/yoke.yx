@@ -1048,7 +1048,8 @@ impl < S > App<S> {
     self.log_sinks.push(move sink)
   }
 
-  /// The page of an error status.
+  /// The page of an error status. The handler may keep the abort status (`text` / `html` / `jsonify`),
+  /// answer with another code (`status`, `make_response`, `jsonify_status`), or redirect.
   fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
     self.error_scopes.push(String.new())
     self.error_classes.push(String.new())
@@ -2036,8 +2037,17 @@ impl < S: Application > Core<S> {
     }
     if chosen >= 0 {
       match app.error_views.at(chosen)(self.app, c, a) {
-        Ok(answer) => { return status(a.status, move answer) }
-        Err(other) => { return error_page(other) }
+        // Status 200 (text / html / jsonify) keeps the abort status so existing handlers stay the same.
+        // Any other status — redirect, make_response, status, jsonify_status — is kept as returned.
+        Ok(answer) => {
+          if answer.status == 200 { return status(a.status, move answer) }
+          return move answer
+        }
+        // A handler may abort again, or redirect with redirect_instead.
+        Err(other) => {
+          if !other.location.is_empty() { return redirect(other.location) }
+          return error_page(other)
+        }
       }
     }
     return error_page(a)

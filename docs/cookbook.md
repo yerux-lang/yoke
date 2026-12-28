@@ -18,6 +18,10 @@ return Ok(yoke.jsonify_status(201, out.value()))
 app.errorhandler(404, not_found)                            // c.wants_json() picks the format
 ```
 
+A handler that returns `text`, `html` or `jsonify` keeps the abort status. Return another status with
+`make_response`, `status` or `jsonify_status`, or redirect with `redirect` / `redirect_with` /
+`Err(yoke.redirect_instead(..))`.
+
 A panic (an index out of range, a division by zero) also ends in the 500 handler; `problem.detail` says what and
 where, for the log, never for the client. Keep what runs inside `Locked.with` free of anything that can fail: a
 panic there poisons the lock.

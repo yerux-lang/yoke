@@ -21,6 +21,14 @@ fn who(self: view Shop, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort
   return Ok(yoke.text("from {c.remote_addr()}"))
 }
 
+fn need_login(self: view Shop, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.abort(401))
+}
+
+fn gone(self: view Shop, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.abort(410))
+}
+
 fn refused(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
   return Ok(yoke.text("class {yoke.error_class(e)}: {yoke.error_message(e)}"))
 }
@@ -31,6 +39,18 @@ fn by_status(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result
 
 fn inner(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
   return Ok(yoke.text("blueprint handler"))
+}
+
+fn send_elsewhere(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.redirect("/login"))
+}
+
+fn as_teapot(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.make_response("short and stout", 418, "text/plain; charset=utf-8"))
+}
+
+fn via_abort(self: view Shop, c: mut yoke.Context, e: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.redirect_instead("/moved"))
 }
 
 fn admin(app: mut yoke.App<Shop>) {
@@ -44,7 +64,12 @@ impl yoke.Application for Shop {
     app.get("/quota", "quota", quota)
     app.get("/plain", "plain", plain)
     app.get("/who", "who", who)
+    app.get("/private", "private", need_login)
+    app.get("/old", "old", gone)
     app.errorhandler(402, by_status)
+    app.errorhandler(401, send_elsewhere)
+    app.errorhandler(410, as_teapot)
+    app.errorhandler(404, via_abort)
     app.errorhandler_for("payment", refused)
     app.register_blueprint("/admin", "admin", admin)
   }
@@ -76,4 +101,23 @@ test "the address of the client, from the proxy only when it is trusted" {
   proxied.trust_proxy = true
   var behind = testing.client(Shop { open: true }, move proxied)
   assert_eq(behind.request_with("GET", "/who", headers, "", "").body, "from 203.0.113.7")
+}
+
+test "an error handler may redirect or change the status" {
+  var client = testing.client(Shop { open: true }, yoke.configure("a test key that is long enough, 32+"))
+  let sent = client.get("/private")
+  assert_eq(sent.status, 302)
+  assert_eq(testing.header(sent, "Location"), "/login")
+  let teapot = client.get("/old")
+  assert_eq(teapot.status, 418)
+  assert_eq(teapot.body, "short and stout")
+  // a handler that still returns text keeps the abort status (402 above)
+  assert_eq(client.get("/plain").status, 402)
+}
+
+test "an error handler may redirect with redirect_instead" {
+  var client = testing.client(Shop { open: true }, yoke.configure("a test key that is long enough, 32+"))
+  let missing = client.get("/no-such-page")
+  assert_eq(missing.status, 302)
+  assert_eq(testing.header(missing, "Location"), "/moved")
 }
