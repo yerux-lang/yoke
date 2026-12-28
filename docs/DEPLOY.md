@@ -75,13 +75,10 @@ env.exit(shutdown.run(Site {}, move cfg, 5000))
 ```
 
 `shutdown.run` and `shutdown.run_at` exit with 0 after the requests in progress; a second signal ends the process at
-once. The module links the system library, so a program that imports it builds for Linux and macOS (macOS needs Yerux
-3.6.0 and has not been run), not for Windows. `import yoke` alone links nothing. `cli.dispatch`'s `run` and
+once. The module links the system library, so a program that imports it builds for Linux and macOS (macOS has not
+been run), not for Windows. `import yoke` alone links nothing. `cli.dispatch`'s `run` and
 `yoke.run` leave the signals alone: SIGTERM ends them at once. A thread your program starts before `shutdown.run`
 does not hold the signals and would still die of them.
-
-With Yerux 3.5.0, a connection still waiting for a free worker when the server stops is closed unanswered, even if
-its request had arrived; the proxy sees a failed request.
 
 There is one process. For more than one, run several services on different ports and let the proxy balance them;
 keep sessions in the cookie then, because a `session_database` file has one owner.

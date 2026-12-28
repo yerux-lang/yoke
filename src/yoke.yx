@@ -899,7 +899,8 @@ impl < S > App<S> {
   /// `out.start` and then `send` or `event` while `out.open()`. GET only. The request hooks run first; if one
   /// answers or aborts, only its status, content type and body reach the client. Nothing written to the session
   /// or the cookies is kept. `Config.trusted_hosts` holds here too, at most `Config.max_streams` run at once, and
-  /// each occupies one worker of the server. Begin with `c.start_stream` to send the security headers.
+  /// each occupies one worker of the server. The stream carries the security headers of the other answers
+  /// (`Config.security_headers`); `after_request` hooks do not add to it, the view does with `out.add_header`.
   fn stream(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>) {
     let id = self.views.len()
     self.route("GET", rule, endpoint, |state, c| { return Err(abort(500)) })
@@ -1144,8 +1145,6 @@ pub struct Context {
   settings: List<(String, String)>,
   trust_proxy: Bool,
   url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>,
-  /// in a streaming view, the security headers that `start_stream` sends
-  stream_headers: List<(String, String)>,
 }
 
 fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -1163,10 +1162,12 @@ fn or_empty(found: Option<String>) -> String {
 }
 
 impl Context {
-  /// `out.start` with the security headers of the other answers (`Config.security_headers`), which `out.start` alone
-  /// can not send. Call it instead of `out.start`, once, from a streaming view; false when the client has gone.
+  /// `out.start`, which sends the security headers too, keeping only the last value of a header: use it when the view
+  /// sets its own with `out.add_header` (`X-Frame-Options`, say) in place of the default. False when the client has
+  /// gone.
   fn start_stream(view self, out: mut server.Stream, status: Int, content_type: view String) -> Bool {
-    return write_head(out, status, content_type, self.stream_headers, "Cache-Control: no-cache\r\n")
+    last_wins(out)
+    return out.start(status, content_type)
   }
 
   /// A setting of the application (`Config.set`).
@@ -1989,7 +1990,6 @@ impl < S: Application > Core<S> {
       templates: self.templates.clone(),
       filters: template.filter_set(),
       secret: self.cfg.secret_key.clone(),
-      stream_headers: List<(String, String)>.new(),
       secure_cookies: self.cfg.secure_cookies,
       session_id: move session_id,
       session_renewed: false,
@@ -2209,27 +2209,19 @@ fn trusted(cfg: view Config, req: view server.Request) -> Bool {
   return false
 }
 
-// a header name or value on one line
-fn one_line(text: view String) -> String {
-  var out = String.new()
-  for i in 0..text.len() {
-    let b = text.byte(i)
-    if b == 13 || b == 10 || b == 0 { out.push_byte(32) } else { out.push_byte(b) }
+// of two fields of the same name the later one stays, which is the view's own; cookies and `Vary` may repeat
+fn last_wins(out: mut server.Stream) {
+  var i = 0
+  while i < out.headers.len() {
+    let name = out.headers.at(i).0.to_lower()
+    var later = false
+    if !name.eq("set-cookie") && !name.eq("vary") {
+      for j in i + 1..out.headers.len() {
+        if out.headers.at(j).0.to_lower().eq(name) { later = true }
+      }
+    }
+    if later { let _ = out.headers.remove(i) } else { i = i + 1 }
   }
-  return move out
-}
-
-// The head of an answer written on a stream, with `headers`, which `Stream.start` has no room for. The test client has
-// no connection and takes only the status and the content type.
-fn write_head(out: mut server.Stream, status: Int, kind: view String, headers: view List<(String, String)>, more: view String) -> Bool {
-  out.status = status
-  out.content_type = kind.clone()
-  if out.conn.is_none() { return true }
-  var head = String.from("HTTP/1.1 {status} {server.reason(status)}\r\nServer: yerux\r\nContent-Type: {one_line(kind)}\r\n")
-  for i in 0..headers.len() { head.push_str("{one_line(headers.at(i).0)}: {one_line(headers.at(i).1)}\r\n") }
-  head.push_str(more)
-  head.push_str("Connection: close\r\n\r\n")
-  return out.write(head)
 }
 
 // an answer that was made whole, sent through a stream: of its headers, the content type and the security ones
@@ -2238,10 +2230,10 @@ fn send_whole(cfg: view Config, out: mut server.Stream, made: view Response, htt
   for i in 0..made.headers.len() {
     if made.headers.at(i).0.to_lower().eq("content-type") { kind = made.headers.at(i).1.clone() }
   }
-  var secured = server.empty(made.status)
-  add_security_headers(cfg, secured, https)
-  if made.status == 503 { server.add_header(secured, "Retry-After", "1") }
-  if write_head(out, made.status, kind, secured.headers, "Content-Length: {made.body.len()}\r\n") { let _ = out.send(made.body) }
+  // nothing a view added for the stream it did not start
+  out.headers = security_headers(cfg, https)
+  if made.status == 503 { let _ = out.add_header("Retry-After", "1") }
+  if out.start(made.status, kind) { let _ = out.send(made.body) }
 }
 
 // the security headers of an answer, on their own
@@ -2505,7 +2497,9 @@ impl < S: Application > server.Handler for Server<S> {
       Err(problem) => { send_whole(self.core.get().cfg, out, error_page(problem), false); return }
     }
     let https = self.core.get().cfg.secure_cookies && c.scheme().eq("https")
-    c.stream_headers = security_headers(self.core.get().cfg, https)
+    // in the head before the view runs, so that any way it starts the stream sends them
+    let secured = security_headers(self.core.get().cfg, https)
+    for i in 0..secured.len() { let _ = out.add_header(secured.at(i).0, secured.at(i).1) }
     let started = time.monotonic_ns()
     var answer = server.empty(200)
     var whole = false
@@ -2631,7 +2625,7 @@ pub fn run_at<S: Application>(app: S, cfg: Config, host: view String, port: Int)
 pub fn stop_handle() -> server.Stop { return server.stop_handle() }
 
 /// `run_at` until `stop` is requested, on every platform. No more connections are then accepted and the requests in
-/// progress are answered. Connections still waiting for a worker are closed (`std.http.server` of Yerux 3.5.0).
+/// progress are answered, those still waiting for a worker too.
 /// To stop on SIGTERM, on Linux and macOS, use `yoke.shutdown`.
 pub fn run_until<S: Application>(app: S, cfg: Config, host: view String, port: Int, stop: server.Stop) -> Int {
   if port < 1 || port > 65535 { print("bad port"); return 2 }

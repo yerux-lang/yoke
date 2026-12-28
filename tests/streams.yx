@@ -180,3 +180,70 @@ test "a stream over max_streams gets 503" {
   assert(seen.at(0).starts_with("HTTP/1.1 200"))
   assert(seen.at(1).starts_with("HTTP/1.1 503") && seen.at(1).contains("Retry-After: 1"))
 }
+
+fn head_of(port: Int, path: view String) -> String {
+  let stream = ask(port, path, String.from("localhost"))
+  var text = String.new()
+  for _ in 0..10 {
+    match net.read(stream, 4096) {
+      Ok(found) => {
+        if found.is_empty() { break }
+        text.push_str(found)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move text
+}
+
+struct Framed { name: String }
+
+impl yoke.Application for Framed {
+  fn setup(view self, app: mut yoke.App<Framed>) {
+    app.get("/", "home", |_state, _c| { return Ok(yoke.text("home")) })
+    app.stream("/plain", "plain", |_state, _c, out| {
+      if !out.start(200, "text/event-stream") { return Ok(false) }
+      let _ = out.event("tick", "0")
+      return Ok(true)
+    })
+    app.stream("/own", "own", |_state, c, out| {
+      let _ = out.add_header("x-frame-options", "DENY")
+      if !c.start_stream(out, 200, "text/event-stream") { return Ok(false) }
+      return Ok(true)
+    })
+  }
+}
+
+fn framed() -> Framed { return Framed { name: String.from("f") } }
+
+fn heads(port: Int) -> List<String> {
+  var seen = List<String>.new()
+  seen.push(head_of(port, String.from("/")))
+  seen.push(head_of(port, String.from("/plain")))
+  seen.push(head_of(port, String.from("/own")))
+  return move seen
+}
+
+test "a stream started with a plain out.start has the security headers of an ordinary answer" {
+  let seen = testing.live(framed(), yoke.configure(SECRET), heads)
+  var names = List<String>.new()
+  names.push(String.from("X-Content-Type-Options: "))
+  names.push(String.from("X-Frame-Options: "))
+  names.push(String.from("Referrer-Policy: "))
+  for i in 0..names.len() {
+    var expected = String.new()
+    let lines = seen.at(0).split("\r\n")
+    for j in 0..lines.len() {
+      if lines.at(j).starts_with(names.at(i)) { expected = String.from(lines.at(j)) }
+    }
+    assert(!expected.is_empty())
+    assert(seen.at(1).contains(expected))
+  }
+}
+
+test "a view's own header takes the place of the default with start_stream" {
+  let seen = testing.live(framed(), yoke.configure(SECRET), heads)
+  assert(seen.at(2).contains("x-frame-options: DENY"))
+  assert(!seen.at(2).contains("SAMEORIGIN"))
+  assert(seen.at(2).contains("X-Content-Type-Options: nosniff"))
+}

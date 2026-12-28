@@ -2,7 +2,7 @@
 # Test the library and run the local examples and one server on the loopback.
 set -euo pipefail
 cd "$(dirname "$0")"
-want="${YERUX_VERSION:-3.5.0}"
+want="${YERUX_VERSION:-3.11.0}"
 [[ "$(yerux --version)" == "yerux $want" ]] || { echo "check.sh needs yerux $want, found: $(yerux --version)" >&2; exit 1; }
 python3 -I docs/check_snippets.py
 # the public API is what docs/API.txt says (regenerate with `bash tools/api.sh > docs/API.txt`)

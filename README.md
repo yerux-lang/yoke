@@ -2,7 +2,7 @@
 
 **Documentation:** <https://yerux-lang.github.io/yoke/>
 
-A web microframework over `std.http.server`, in the style of Flask. Install Yerux 3.5.0 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
+A web microframework over `std.http.server`, in the style of Flask. Install Yerux 3.11.0 or newer. New here? Read [Getting started](docs/getting-started.md), follow the [Flaskr tutorial](docs/tutorial/README.md), and keep the [Cookbook](docs/cookbook.md) and the [testing guide](docs/testing.md) at hand.
 
 [Deploying](docs/DEPLOY.md) · [API](docs/API.txt) · [Stability](docs/STABILITY.md) ·
 [Migrating to 1.0](docs/MIGRATION.md) · [Benchmarks](docs/BENCHMARKS.md) ·
@@ -10,7 +10,7 @@ A web microframework over `std.http.server`, in the style of Flask. Install Yeru
 
 ```toml
 [dependencies]
-yoke = { git = "https://github.com/yerux-lang/yoke.git", tag = "v1.2.1" }
+yoke = { git = "https://github.com/yerux-lang/yoke.git", tag = "v1.3.0" }
 ```
 
 ```yerux
@@ -26,7 +26,7 @@ fn hello(self: view Hello, c: mut yoke.Context) -> Result<yoke.Response, yoke.Ab
 fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or more, kept out"), 5000) }
 ```
 
-Current version: **1.2.1** ([changes](CHANGELOG.md)).
+Current version: **1.3.0** ([changes](CHANGELOG.md)).
 
 ## API reference
 
@@ -196,8 +196,10 @@ app.stream("/ticks", "ticks", ticks)
 
 A stream is a GET. `trusted_hosts` and the request hooks apply to it, so the same checks protect it, but a streamed
 answer carries only a status, a content type and the security headers: no cookies, no session changes, no other
-headers (a hook's redirect would lose its `Location`, so abort with 401 instead). Begin with `c.start_stream`:
-plain `out.start` can not send the security headers. Each open stream holds one worker; at most `max_streams` (32)
+headers (a hook's redirect would lose its `Location`, so abort with 401 instead). The security
+headers are in place before the view runs, so `out.start` sends them; a view adds its own with `out.add_header`, and
+starts with `c.start_stream` when one replaces a default. `after_request` hooks do not add headers to a stream.
+Each open stream holds one worker; at most `max_streams` (32)
 are open at once, one more gets 503, and `yoke.run` starts that many threads besides the ones for requests.
 
 ## Testing sessions and tokens

@@ -4,7 +4,7 @@ From 0.9.0 there is nothing to change in the usual application; sessions stay si
 
 ## Before anything
 
-Use Yerux 3.5.0 or newer (the panic boundary needs `std.recover`).
+Use Yerux 3.11.0 or newer (streaming routes need `Stream.add_header` of `std.http.server`).
 
 ## Changes since earlier releases
 
@@ -14,6 +14,7 @@ Use Yerux 3.5.0 or newer (the panic boundary needs `std.recover`).
 | 1.0 | `Config` has new fields (`values`, `trusted_hosts`, `trust_proxy`) | build it with `yoke.configure`, not a struct literal |
 | 1.0 | `run` of the command line takes `--host` and `--port` too | nothing |
 | 1.2.1 | streaming routes check `trusted_hosts`, and at most `max_streams` (32) streams are open at once (security) | list your hosts; raise `max_streams` if you need more |
+| 1.3.0 | needs Yerux 3.11.0; streams send the security headers with a plain `out.start` too | replace a default with `out.add_header` and `c.start_stream` |
 
 If your application uses Yurt's engine through `yoke_sql`, read
 [Yurt's migration guide](https://github.com/yerux-lang/yurt/blob/main/docs/MIGRATION.md): `db.open` refuses a

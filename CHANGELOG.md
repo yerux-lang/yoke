@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+Requires Yerux 3.11.0 or newer (`Stream.add_header` of `std.http.server`).
+
+- Streaming routes send the security headers of the other answers however the view starts them: a plain `out.start`
+  sends them too. Before, only `c.start_stream` did.
+- A view adds headers of its own with `out.add_header`; `c.start_stream` keeps only the last value of a repeated header,
+  so the view's `X-Frame-Options` (say) replaces the default.
+- What refuses a stream no longer carries `Content-Length`; the connection closes after it.
+
 ## 1.2.1
 
 Security release: update if you use `app.stream`.
