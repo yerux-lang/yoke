@@ -99,6 +99,7 @@ yoke: Context.fn flash_as(mut self, category: view String, message: view String)
 yoke: Context.fn form(view self, name: view String) -> String
 yoke: Context.fn g(view self, name: view String) -> Option<json.Value>
 yoke: Context.fn header(view self, name: view String) -> Option<String>
+yoke: Context.fn header_all(view self, name: view String) -> String
 yoke: Context.fn host(view self) -> String
 yoke: Context.fn info(mut self, message: view String)
 yoke: Context.fn is_json(view self) -> Bool

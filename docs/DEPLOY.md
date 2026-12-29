@@ -40,6 +40,19 @@ sudo chmod 600 /etc/myapp.env
 
 `YOKE_*` variables override the settings, and `YOKE_APP_<NAME>` sets one of your own.
 
+### Rotating the secret key
+
+Put the new key in `secret_key` and the old one in `secret_key_fallbacks` (or `YOKE_SECRET_KEY_FALLBACKS`, comma
+separated, newest first). Sessions and signed cookies made with the old key are still read, and whatever is written
+from then on is signed with the new one. A session is signed again only when it is written, so keep the old key for
+`session_lifetime_s`. If a key leaked, do not keep it: replace it and let everyone sign in again.
+
+### Proxies and the session cookie
+
+With more than one proxy in front (a content network and then a balancer, say), set `proxy_hops` to their number so
+that `c.remote_addr()` is the visitor and not the nearer proxy. `session_domain` shares the session with the
+subdomains of a host and `session_samesite` is `Lax` unless you set `Strict` or `None`.
+
 ## Workers, limits and shutdown
 
 One process serves with a fixed set of threads. The settings, as fields of `Config`, keys of `[yoke]` in TOML or

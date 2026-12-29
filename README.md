@@ -279,7 +279,8 @@ Errors of your own classes, as `errorhandler(PaymentError)`: a view returns
 `yoke.error_message` read the error. An error handler that returns `text` / `html` / `jsonify` keeps the abort
 status; one that returns another status (`make_response`, `status`, `jsonify_status`) or a redirect
 (`redirect`, `redirect_with`, or `Err(redirect_instead(..))`) is served as returned.
-`c.remote_addr()` is the address of the client; with `trust_proxy`, the one the proxy added to `X-Forwarded-For`.
+`c.remote_addr()` is the address of the client; with `trust_proxy`, the one the proxy added to `X-Forwarded-For`
+(with `cfg.proxy_hops = 2`, the one added two proxies away).
 
 ## Application factory
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `Config.secret_key_fallbacks` (`YOKE_SECRET_KEY_FALLBACKS`): rotate the secret key without ending the sessions.
+- `Config.proxy_hops`: the client's address behind several proxies. `c.header_all(name)`.
+- `Config.session_samesite` and `Config.session_domain`.
+- Fixed: with `trust_proxy`, a proxy that adds its own `X-Forwarded-For` line instead of extending the client's let
+  the client choose `c.remote_addr()` and the key of `yoke_limiter.forwarded`.
 - Error handlers may change the status or redirect. An answer that still has status 200 (`text`, `html`,
   `jsonify`) keeps the abort status, so existing handlers stay the same. A handler that returns
   `redirect` / `redirect_with` / `make_response` / `status` / `jsonify_status`, or `Err(redirect_instead(..))`,

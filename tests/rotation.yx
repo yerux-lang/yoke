@@ -1,0 +1,129 @@
+// Secret key rotation, proxies in front and the attributes of the session cookie.
+import yoke
+import testing
+import std.http.server
+import std.net
+
+pub struct Site {}
+
+fn sign_in(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_set("user", "ada")
+  let _ = c.set_signed_cookie("remember", "ada", 600)?
+  return Ok(yoke.text("in"))
+}
+
+fn who(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("{c.session_get("user").unwrap_or(String.from("nobody"))} {c.signed_cookie("remember").unwrap_or(String.from("nobody"))}"))
+}
+
+fn sign_out(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_clear()
+  return Ok(yoke.text("out"))
+}
+
+fn addr(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text(c.remote_addr())) }
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/in", "in", sign_in)
+    app.get("/who", "who", who)
+    app.get("/out", "out", sign_out)
+    app.get("/addr", "addr", addr)
+  }
+}
+
+const OLD: Text = "the old secret key, 32 bytes or more!!"
+const NEW: Text = "the new secret key, 32 bytes or more!!"
+
+fn get(cfg: yoke.Config, target: view String, headers: List<(String, String)>) -> server.Response {
+  let made = match yoke.server_for(Site {}, move cfg) {
+    Ok(value) => { move value }
+    Err(problem) => { panic(problem) }
+  }
+  let client = server.test_client(move made)
+  var raw = "GET {target} HTTP/1.1\r\nHost: localhost\r\n"
+  for i in 0..headers.len() { raw.push_str("{headers.at(i).0}: {headers.at(i).1}\r\n") }
+  raw.push_str("\r\n")
+  return client.request(raw).unwrap()
+}
+
+fn cookies_of(answer: view server.Response) -> String {
+  var out = String.new()
+  for i in 0..answer.headers.len() {
+    if !answer.headers.at(i).0.eq("Set-Cookie") { continue }
+    let line = answer.headers.at(i).1.clone()
+    if !out.is_empty() { out.push_str("; ") }
+    out.push_str(line.slice(0, line.find(";")))
+  }
+  return move out
+}
+
+fn sent(name: view String, value: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push((name.clone(), value.clone()))
+  return move out
+}
+
+test "a rotated key still reads the cookies of the old one until it is dropped" {
+  let first = get(yoke.configure(OLD), "/in", List<(String, String)>.new())
+  let cookies = cookies_of(first)
+  var rotated = yoke.configure(NEW)
+  rotated.secret_key_fallbacks.push(String.from(OLD))
+  assert(get(move rotated, "/who", sent("Cookie", cookies)).body.eq("ada ada"))
+  assert(get(yoke.configure(NEW), "/who", sent("Cookie", cookies)).body.eq("nobody nobody"))
+  var both = yoke.configure(NEW)
+  both.secret_key_fallbacks.push(String.from(OLD))
+  let again = cookies_of(get(move both, "/in", List<(String, String)>.new()))
+  assert(get(yoke.configure(NEW), "/who", sent("Cookie", again)).body.eq("ada ada"))
+  var short = yoke.configure(NEW)
+  short.secret_key_fallbacks.push(String.from("short"))
+  assert(yoke.server_for(Site {}, move short).is_err())
+}
+
+test "the client address counts the proxies and joins repeated headers" {
+  var one = yoke.configure(NEW)
+  one.trust_proxy = true
+  var lines = sent("X-Forwarded-For", "6.6.6.6")
+  lines.push((String.from("X-Forwarded-For"), String.from("9.9.9.9")))
+  assert(get(move one, "/addr", move lines).body.eq("9.9.9.9"))
+  var two = yoke.configure(NEW)
+  two.trust_proxy = true
+  two.proxy_hops = 2
+  assert(get(move two, "/addr", sent("X-Forwarded-For", "6.6.6.6, 1.2.3.4, 10.0.0.1")).body.eq("1.2.3.4"))
+  var short = yoke.configure(NEW)
+  short.trust_proxy = true
+  short.proxy_hops = 2
+  assert(get(move short, "/addr", sent("X-Forwarded-For", "6.6.6.6")).body.is_empty())
+  var none = yoke.configure(NEW)
+  none.proxy_hops = 0
+  assert(yoke.server_for(Site {}, move none).is_err())
+}
+
+fn session_line(answer: view server.Response) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Set-Cookie") && answer.headers.at(i).1.starts_with("session=") { return answer.headers.at(i).1.clone() }
+  }
+  return String.new()
+}
+
+fn shared_config() -> yoke.Config {
+  var cfg = yoke.configure(NEW)
+  cfg.secure_cookies = true
+  cfg.session_domain = String.from("example.com")
+  cfg.session_samesite = String.from("None")
+  return move cfg
+}
+
+test "the session cookie takes a domain and a SameSite, also when it is dropped" {
+  let made = get(shared_config(), "/in", List<(String, String)>.new())
+  let line = session_line(made)
+  assert(line.contains("SameSite=None") && line.contains("; Domain=example.com") && line.contains("; Secure"))
+  let gone = session_line(get(shared_config(), "/out", sent("Cookie", cookies_of(made))))
+  assert(gone.contains("Max-Age=0") && gone.contains("SameSite=None") && gone.contains("; Domain=example.com"))
+  var plain = yoke.configure(NEW)
+  plain.session_samesite = String.from("None")
+  assert(yoke.server_for(Site {}, move plain).is_err())
+  var bad = yoke.configure(NEW)
+  bad.session_domain = String.from("a.com; Path=/")
+  assert(yoke.server_for(Site {}, move bad).is_err())
+}

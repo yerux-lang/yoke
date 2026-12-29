@@ -69,7 +69,9 @@ fn show(cfg: view yoke.Config) {
   print("session_cookie = {cfg.session_cookie}\nsession_lifetime_s = {cfg.session_lifetime_s}")
   print("secure_cookies = {cfg.secure_cookies}\ncsrf = {cfg.csrf}\nmax_body = {cfg.max_body}")
   print("log_level = {cfg.log_level}\naccess_log = {cfg.access_log}\nmax_sockets = {cfg.max_sockets}")
-  print("trusted_hosts = {cfg.trusted_hosts.join(",")}\ntrust_proxy = {cfg.trust_proxy}")
+  print("trusted_hosts = {cfg.trusted_hosts.join(",")}\ntrust_proxy = {cfg.trust_proxy}\nproxy_hops = {cfg.proxy_hops}")
+  print("secret_key_fallbacks = ({cfg.secret_key_fallbacks.len()} keys, not shown)")
+  print("session_samesite = {cfg.session_samesite}\nsession_domain = {cfg.session_domain}")
   for i in 0..cfg.values.len() {
     let name = cfg.values.at(i).0.clone()
     let lower = name.to_lower()

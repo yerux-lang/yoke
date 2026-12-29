@@ -400,6 +400,9 @@ fn file_answer(req: view server.Request, directory: view String, name: view Stri
 pub struct Config {
   /// signs the session cookie: 32 bytes or more, from the environment or a file out of version control
   secret_key: String,
+  /// older secret keys, newest first: cookies they signed are still read, nothing is signed with them. To rotate the
+  /// key, put the old one here for as long as `session_lifetime_s`, then drop it
+  secret_key_fallbacks: List<String>,
   /// directory served under /static/, "" for none
   static_folder: String,
   /// directory of the templates, "" for none
@@ -441,6 +444,14 @@ pub struct Config {
   trusted_hosts: List<String>,
   /// believe `X-Forwarded-Host` and `X-Forwarded-Proto`: only behind a proxy that sets them
   trust_proxy: Bool,
+  /// with `trust_proxy`, how many proxies in front append to `X-Forwarded-For` (1 to 16): `c.remote_addr()` is the
+  /// entry the first of them added
+  proxy_hops: Int,
+  /// `SameSite` of the session cookie: "Lax", "Strict" or "None" (which needs `secure_cookies`)
+  session_samesite: String,
+  /// when not empty, the `Domain` of the session cookie, such as "example.com", so that subdomains share the
+  /// session; else only the host that set it gets it back
+  session_domain: String,
   /// adds `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` to every answer that lacks them
   security_headers: Bool,
   /// a panic in a view or a hook answers 500 through `errorhandler` and the server goes on (`std.recover`,
@@ -462,6 +473,10 @@ pub fn configure(secret_key: view String) -> Config {
     static_folder: String.new(),
     template_folder: String.new(),
     templates: template.templates(),
+    secret_key_fallbacks: List<String>.new(),
+    proxy_hops: 1,
+    session_samesite: String.from("Lax"),
+    session_domain: String.new(),
     session_cookie: String.from("session"),
     session_lifetime_s: 2678400,
     secure_cookies: false,
@@ -486,7 +501,7 @@ pub fn configure(secret_key: view String) -> Config {
   }
 }
 
-struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String>, max_streams: Option<Int> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String>, max_streams: Option<Int>, proxy_hops: Option<Int>, session_samesite: Option<String>, session_domain: Option<String> }
 
 derive FromConfig for FileSettings
 
@@ -508,6 +523,21 @@ fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
     None => {}
   }
   match found.queue { Some(value) => { c.queue = value } None => {} }
+  match found.proxy_hops {
+    Some(value) => {
+      if value < 1 || value > 16 { return Err("proxy_hops is 1 to 16") }
+      c.proxy_hops = value
+    }
+    None => {}
+  }
+  match found.session_samesite {
+    Some(value) => {
+      if !valid_samesite(value) { return Err("session_samesite is Lax, Strict or None") }
+      c.session_samesite = value.clone()
+    }
+    None => {}
+  }
+  match found.session_domain { Some(value) => { c.session_domain = value.clone() } None => {} }
   match found.read_timeout_ms { Some(value) => { c.read_timeout_ms = value } None => {} }
   match found.write_timeout_ms { Some(value) => { c.write_timeout_ms = value } None => {} }
   match found.idle_timeout_ms { Some(value) => { c.idle_timeout_ms = value } None => {} }
@@ -547,6 +577,19 @@ impl Config {
     let source = config.Config { document: String.new() }
     let found = FileSettings.from_config(source, "yoke", "YOKE")?
     let _ = apply(self, found)?
+    // comma separated, newest first
+    match env.get("YOKE_SECRET_KEY_FALLBACKS") {
+      Some(list) => {
+        var keys = List<String>.new()
+        let parts = list.split(",")
+        for i in 0..parts.len() {
+          let key = parts.at(i).trim()
+          if !key.is_empty() { keys.push(String.from(key)) }
+        }
+        self.secret_key_fallbacks = move keys
+      }
+      None => {}
+    }
     let variables = env.vars()
     for i in 0..variables.len() {
       let name = variables.at(i).0.clone()
@@ -1146,6 +1189,8 @@ pub struct Context {
   settings: List<(String, String)>,
   trust_proxy: Bool,
   url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>,
+  proxy_hops: Int,
+  secret_fallbacks: List<String>,
 }
 
 fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -1174,17 +1219,29 @@ impl Context {
   /// A setting of the application (`Config.set`).
   fn setting(view self, name: view String) -> Option<String> { return first(self.settings, name) }
 
-  /// The address of the client, "" when it is not known (a test client). With `trust_proxy`, the last address of
-  /// `X-Forwarded-For`, the one the proxy in front added.
+  /// Every line of the header `name`, joined by ", " as one list; "" when the request has none.
+  fn header_all(view self, name: view String) -> String {
+    let wanted = name.to_lower()
+    var out = String.new()
+    for i in 0..self.headers.len() {
+      if !self.headers.at(i).0.to_lower().eq(wanted) { continue }
+      if !out.is_empty() { out.push_str(", ") }
+      out.push_str(self.headers.at(i).1)
+    }
+    return move out
+  }
+
+  /// The address of the client, "" when it is not known (a test client). With `trust_proxy`, the address of
+  /// `X-Forwarded-For` that the farthest of the `proxy_hops` proxies added (with one proxy, the last); a list
+  /// shorter than that did not come through all of them, and the peer's own address is given.
   fn remote_addr(view self) -> String {
     if self.trust_proxy {
-      match self.header("x-forwarded-for") {
-        Some(list) => {
-          let hops = list.split(",")
-          let last = hops.at(hops.len() - 1).trim()
-          if !last.is_empty() { return String.from(last) }
-        }
-        None => {}
+      // a proxy may add a line of its own instead of extending the client's: all of them are one list
+      let list = self.header_all("x-forwarded-for")
+      let hops = list.split(",")
+      if self.proxy_hops >= 1 && hops.len() >= self.proxy_hops {
+        let found = hops.at(hops.len() - self.proxy_hops).trim()
+        if !found.is_empty() { return String.from(found) }
       }
     }
     return or_empty(self.header(":remote-addr"))
@@ -1307,7 +1364,11 @@ impl Context {
     if dot < 0 { return None }
     let encoded = stored.slice(0, dot)
     let signature = stored.slice(dot + 1, stored.len())
-    if !crypto.constant_time_eq(cookie_signature(self.secret, name, encoded), signature) { return None }
+    var signed = crypto.constant_time_eq(cookie_signature(self.secret, name, encoded), signature)
+    for i in 0..self.secret_fallbacks.len() {
+      if !signed { signed = crypto.constant_time_eq(cookie_signature(self.secret_fallbacks.at(i), name, encoded), signature) }
+    }
+    if !signed { return None }
     let text = match base64.decode(encoded) {
       Ok(value) => { move value }
       Err(_) => { return None }
@@ -1735,6 +1796,40 @@ fn expired_cookie(name: view String, secure: Bool) -> String {
   return "{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{suffix}"
 }
 
+fn valid_samesite(value: view String) -> Bool { return value.eq("Lax") || value.eq("Strict") || value.eq("None") }
+
+fn valid_domain(value: view String) -> Bool {
+  if value.len() > 253 { return false }
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 46) { return false }
+  }
+  return true
+}
+
+// the header that drops the session cookie: it must name the domain the cookie was set for
+fn expired_session(cfg: view Config) -> String {
+  var line = expired_cookie(cfg.session_cookie, cfg.secure_cookies)
+  line = line.replace("SameSite=Lax", "SameSite={cfg.session_samesite}")
+  if !cfg.session_domain.is_empty() { line.push_str("; Domain={cfg.session_domain}") }
+  return move line
+}
+
+// the value of the session cookie, signed by the current key or an older one
+fn session_payload(req: view server.Request, cfg: view Config) -> Option<String> {
+  match server.signed_session_cookie(req, cfg.session_cookie, cfg.secret_key) {
+    Some(value) => { return Some(move value) }
+    None => {}
+  }
+  for i in 0..cfg.secret_key_fallbacks.len() {
+    match server.signed_session_cookie(req, cfg.session_cookie, cfg.secret_key_fallbacks.at(i)) {
+      Some(value) => { return Some(move value) }
+      None => {}
+    }
+  }
+  return None
+}
+
 fn cookie_signature(secret: view String, name: view String, payload: view String) -> String {
   return hash.hmac_sha256(secret, "yoke-cookie:{name}:{payload}")
 }
@@ -1742,7 +1837,7 @@ fn cookie_signature(secret: view String, name: view String, payload: view String
 // the cookie holds {"v": {..}, "x": expiry} in base64, signed: the client can read it and can not change it
 fn read_session(req: view server.Request, cfg: view Config) -> Map<String, String> {
   var out = Map<String, String>.new()
-  let stored = match server.signed_session_cookie(req, cfg.session_cookie, cfg.secret_key) {
+  let stored = match session_payload(req, cfg) {
     Some(value) => { move value }
     None => { return move out }
   }
@@ -1797,9 +1892,10 @@ fn read_members(values: view json.Value, out: mut Map<String, String>) {
 // the signed session cookie; a permanent session outlives the browser: the cookie says for how long
 fn session_cookie_header(answer: mut Response, cfg: view Config, payload: view String, permanent: Bool) -> Bool {
   if !server.set_signed_session_cookie(answer, cfg.session_cookie, payload, cfg.secret_key) { return false }
-  if cfg.secure_cookies || permanent {
+  if cfg.secure_cookies || permanent || !cfg.session_domain.is_empty() || !cfg.session_samesite.eq("Lax") {
     let set = answer.headers.pop()
-    var line = set.1.clone()
+    var line = set.1.replace("SameSite=Lax", "SameSite={cfg.session_samesite}")
+    if !cfg.session_domain.is_empty() { line.push_str("; Domain={cfg.session_domain}") }
     if permanent { line.push_str("; Max-Age={cfg.session_lifetime_s}") }
     if cfg.secure_cookies { line.push_str("; Secure") }
     answer.headers.push((set.0.clone(), move line))
@@ -1809,7 +1905,7 @@ fn session_cookie_header(answer: mut Response, cfg: view Config, payload: view S
 
 fn write_session(answer: mut Response, cfg: view Config, values: view Map<String, String>) -> Bool {
   if values.len() == 0 {
-    let gone = expired_cookie(cfg.session_cookie, cfg.secure_cookies)
+    let gone = expired_session(cfg)
     server.add_header(answer, "Set-Cookie", gone)
     return true
   }
@@ -1856,6 +1952,13 @@ impl Drop for OpenStream {
 pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String> {
   if cfg.secret_key.len() < 32 { return Err("the secret key needs 32 bytes or more") }
   if cfg.session_cookie.len() > 256 || !cookie_token(cfg.session_cookie, false) { return Err("invalid session cookie name") }
+  for i in 0..cfg.secret_key_fallbacks.len() {
+    if cfg.secret_key_fallbacks.at(i).len() < 32 { return Err("every fallback secret key needs 32 bytes or more") }
+  }
+  if cfg.proxy_hops < 1 || cfg.proxy_hops > 16 { return Err("proxy_hops is 1 to 16") }
+  if !valid_samesite(cfg.session_samesite) { return Err("session_samesite is Lax, Strict or None") }
+  if cfg.session_samesite.eq("None") && !cfg.secure_cookies { return Err("session_samesite None needs secure_cookies") }
+  if !valid_domain(cfg.session_domain) { return Err("session_domain is a host such as \"example.com\"") }
   var templates = template.templates()
   for i in 0..cfg.templates.names.len() { templates.add(cfg.templates.names.at(i), cfg.templates.sources.at(i)) }
   for i in 0..cfg.templates.global_names.len() { templates.add_global(cfg.templates.global_names.at(i), cfg.templates.global_values.at(i).clone()) }
@@ -1877,7 +1980,7 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
 impl < S: Application > Core<S> {
   // the id and the data of the session the request names, when the store has it
   fn stored_session(view self, req: view server.Request) -> Result < Option < (String, String) >, String > {
-    let id = match server.signed_session_cookie(req, self.cfg.session_cookie, self.cfg.secret_key) {
+    let id = match session_payload(req, self.cfg) {
       Some(value) => { move value }
       None => { return Ok(None) }
     }
@@ -1900,7 +2003,7 @@ impl < S: Application > Core<S> {
       Some(store) => {
         if c.session.len() == 0 {
           if !c.session_id.is_empty() { let _ = store.with(|kept| { return kept.delete(c.session_id) })? }
-          server.add_header(answer, "Set-Cookie", expired_cookie(self.cfg.session_cookie, self.cfg.secure_cookies))
+          server.add_header(answer, "Set-Cookie", expired_session(self.cfg))
           return Ok(true)
         }
         var id = c.session_id.clone()
@@ -2005,6 +2108,8 @@ impl < S: Application > Core<S> {
       settings: self.cfg.values.clone(),
       trust_proxy: self.cfg.trust_proxy,
       url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>.new(),
+      proxy_hops: self.cfg.proxy_hops,
+      secret_fallbacks: self.cfg.secret_key_fallbacks.clone(),
     })
   }
 

@@ -60,7 +60,7 @@ pub fn everyone(c: view yoke.Context) -> String { return String.new() }
 /// By the value of `X-Forwarded-For`'s last entry. Use it only behind a proxy that sets the header: without one,
 /// the visitor writes it and the limit means nothing.
 pub fn forwarded(c: view yoke.Context) -> String {
-  let line = c.header("x-forwarded-for").unwrap_or(String.new())
+  let line = c.header_all("x-forwarded-for")
   let parts = line.split(",")
   if parts.len() == 0 { return String.new() }
   return String.from(parts.at(parts.len() - 1).trim())
