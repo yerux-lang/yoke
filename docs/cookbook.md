@@ -78,7 +78,7 @@ c.session_permanent(true)   // the cookie lasts cfg.session_lifetime_s and is re
 
 Without it the cookie is dropped when the browser closes. `session_clear` ends either kind.
 
-## Converters, URL defaults, filters and globals
+## Converters, URL defaults, filters, functions, tests and globals
 
 ```yerux
 app.converter("slug", is_slug)       // fn is_slug(value: view String) -> Bool
@@ -87,6 +87,8 @@ app.url_defaults(language)           // fn language(c: view yoke.Context, endpoi
 
 app.template_filter("shout", shout) // {{ name|shout('!') }}; fn shout(text: view String, argument: view String) -> String
 cfg.add_global("site", json.Value.Str(String.from("My site")))
+app.template_global("price", price)  // {{ price(item.cost) }}; fn price(arguments: view List<json.Value>) -> json.Value
+app.template_test("prime", prime)    // {% if n is prime %}; fn prime(value: view json.Value, arguments: view List<json.Value>) -> Bool
 ```
 
 A hook of `url_defaults` pushes the parameters that callers leave out, such as the language kept in `g`; only

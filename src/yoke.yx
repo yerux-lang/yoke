@@ -988,6 +988,18 @@ impl < S > App<S> {
     self.filters.add(name, move filter)
   }
 
+  /// `app.template_global` of a function: `{{ price(item.cost, 'EUR') }}` calls `function` with the values of
+  /// its arguments. Its answer is escaped like any value.
+  fn template_global(mut self, name: view String, function: fn(view List<json.Value>) -> json.Value) {
+    self.filters.add_function(name, move function)
+  }
+
+  /// `app.template_test`: `{% if n is prime %}` or `is longer(3)` calls `test(value, arguments)`. A test of your
+  /// own wins over a built-in one of the same name.
+  fn template_test(mut self, name: view String, test: fn(view json.Value, view List<json.Value>) -> Bool) {
+    self.filters.add_test(name, move test)
+  }
+
   /// `app.url_defaults`: runs when a URL is made with `url_for`. The hook is given the endpoint and a list to
   /// which it pushes the `(name, value)` of parameters that the caller left out, such as the language of the page
   /// from `g`. Only the parameters a rule names are used, and one the caller gave is not replaced.
@@ -2213,7 +2225,7 @@ impl < S: Application > Core<S> {
     var c = self.context(req, move links)?
     // the application is made for this request alone: its hooks pass to the context
     while !app.url_hooks.is_empty() { c.url_hooks.push(app.url_hooks.pop()) }
-    while !app.filters.names.is_empty() { c.filters.add(app.filters.names.pop(), app.filters.run.pop()) }
+    c.filters.take(app.filters)
     c.sinks = !app.log_sinks.is_empty()
     let begin = Event { name: String.from(REQUEST_STARTED), detail: String.new() }
     for i in 0..app.receivers.len() {

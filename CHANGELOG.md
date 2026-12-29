@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `app.template_global`: templates call functions of the application, `{{ price(item.cost) }}`.
+- `app.template_test`: tests of your own after `is`, `{% if n is prime %}`; they win over built-in ones.
+
 ## 1.4.0
 
 - `Config.secret_key_fallbacks` (`YOKE_SECRET_KEY_FALLBACKS`): rotate the secret key without ending the sessions.

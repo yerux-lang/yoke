@@ -35,16 +35,56 @@ pub struct Templates {
 
 /// Filters of your own: `{{ name|shout('!') }}` calls `shout(text, argument)` with "" for a missing argument.
 /// What a filter returns is escaped like any other value, unless the template ends with `|safe`.
-pub struct FilterSet { names: List<String>, run: List<fn(view String, view String) -> String> }
+pub struct FilterSet {
+  names: List<String>, run: List<fn(view String, view String) -> String>,
+  /// functions of your own, `{{ price(item.cost) }}`, and tests of your own, `{% if n is prime %}`
+  function_names: List<String>, functions: List<fn(view List<json.Value>) -> json.Value>,
+  test_names: List<String>, tests: List<fn(view json.Value, view List<json.Value>) -> Bool>,
+}
 
 pub fn filter_set() -> FilterSet {
-  return FilterSet { names: List<String>.new(), run: List<fn(view String, view String) -> String>.new() }
+  return FilterSet {
+    names: List<String>.new(), run: List<fn(view String, view String) -> String>.new(),
+    function_names: List<String>.new(), functions: List<fn(view List<json.Value>) -> json.Value>.new(),
+    test_names: List<String>.new(), tests: List<fn(view json.Value, view List<json.Value>) -> Bool>.new(),
+  }
 }
 
 impl FilterSet {
   fn add(mut self, name: view String, filter: fn(view String, view String) -> String) {
     self.names.push(String.from(name))
     self.run.push(move filter)
+  }
+
+  fn add_function(mut self, name: view String, function: fn(view List<json.Value>) -> json.Value) {
+    self.function_names.push(String.from(name))
+    self.functions.push(move function)
+  }
+
+  fn add_test(mut self, name: view String, test: fn(view json.Value, view List<json.Value>) -> Bool) {
+    self.test_names.push(String.from(name))
+    self.tests.push(move test)
+  }
+
+  // Take everything `from` holds, last first: twice over puts it back in its order.
+  fn take(mut self, from: mut FilterSet) {
+    while !from.names.is_empty() { self.add(from.names.pop(), from.run.pop()) }
+    while !from.function_names.is_empty() { self.add_function(from.function_names.pop(), from.functions.pop()) }
+    while !from.test_names.is_empty() { self.add_test(from.test_names.pop(), from.tests.pop()) }
+  }
+
+  fn function(view self, name: view String) -> Int {
+    for k in 0..self.function_names.len() {
+      if self.function_names.at(k).eq(name) { return k }
+    }
+    return -1
+  }
+
+  fn test_of(view self, name: view String) -> Int {
+    for k in 0..self.test_names.len() {
+      if self.test_names.at(k).eq(name) { return k }
+    }
+    return -1
   }
 
   // the filter of that name, or -1; while a page is written the set is in reverse, so the latest one wins
@@ -577,6 +617,14 @@ fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
   let bar = outside(e, "|")
   if bar >= 0 { return filtered(env, trimmed(e, 0, bar), trimmed(e, bar + 1, e.len())) }
   if e.starts_with("url_for(") && e.ends_with(")") { return link(env, trimmed(e, 8, e.len() - 1)) }
+  let open = e.find("(")
+  if open > 0 && e.ends_with(")") {
+    let own = env.filters.function(trimmed(e, 0, open))
+    if own >= 0 {
+      let arguments = evaluated(env, trimmed(e, open + 1, e.len() - 1))?
+      return Ok(env.filters.functions.at(own)(arguments))
+    }
+  }
   if e.len() >= 2 && (e.byte(0) == 34 || e.byte(0) == 39) { return Ok(string_value(unquote(e))) }
   var number = 0
   if e.parse_int(number) { return Ok(json.Value.Int(number)) }
@@ -584,6 +632,14 @@ fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
   if e.eq("false") || e.eq("False") { return Ok(json.Value.Bool(false)) }
   if e.eq("none") || e.eq("None") { return Ok(json.Value.Null) }
   return Ok(path(env, e))
+}
+
+// the values of the arguments of a function or test of your own
+fn evaluated(env: view Scope, list: view String) -> Result<List<json.Value>, String> {
+  let parts = comma_parts_outside(list)
+  var out = List<json.Value>.new()
+  for i in 0..parts.len() { out.push(evaluate(env, parts.at(i))?) }
+  return Ok(move out)
 }
 
 // `value is [not] name` and `value is divisibleby(n)`
@@ -602,7 +658,12 @@ fn tested(env: view Scope, subject: view String, predicate: view String) -> Resu
     name = trimmed(name, 0, open)
   }
   var answer = false
-  if name.eq("defined") || name.eq("undefined") {
+  let own = env.filters.test_of(name)
+  if own >= 0 {
+    let value = evaluate(env, subject)?
+    let arguments = evaluated(env, argument)?
+    answer = env.filters.tests.at(own)(value, arguments)
+  } else if name.eq("defined") || name.eq("undefined") {
     var found = false
     match lookup(env, subject) {
       Some(_) => { found = true }
@@ -1485,9 +1546,9 @@ pub fn render_with(templates: view Templates, filters: mut FilterSet, name: view
   let wanted = name.clone()
   let none = List<Macro>.new()
   // the functions are moved into the page's scope and back again, which turns them over twice
-  while !filters.names.is_empty() { env.filters.add(filters.names.pop(), filters.run.pop()) }
+  env.filters.take(filters)
   let written = page(templates, env, wanted, none, 0, out)
-  while !env.filters.names.is_empty() { filters.add(env.filters.names.pop(), env.filters.run.pop()) }
+  filters.take(env.filters)
   let _ = (move written)?
   return Ok(move out)
 }

@@ -72,6 +72,8 @@ yoke: App.fn stream(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mu
 yoke: App.fn teardown_blueprint_request(mut self, hook: fn(view S, view Context, view Response))
 yoke: App.fn teardown_request(mut self, hook: fn(view S, view Context, view Response))
 yoke: App.fn template_filter(mut self, name: view String, filter: fn(view String, view String) -> String)
+yoke: App.fn template_global(mut self, name: view String, function: fn(view List<json.Value>) -> json.Value)
+yoke: App.fn template_test(mut self, name: view String, test: fn(view json.Value, view List<json.Value>) -> Bool)
 yoke: App.fn url_defaults(mut self, hook: fn(view Context, view String, mut List<(String, String)>))
 yoke: App.fn url_value_preprocessor(mut self, hook: fn(view S, mut Context))
 yoke: Application.fn setup(view self, app: mut App<Self>)

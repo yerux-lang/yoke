@@ -1,0 +1,79 @@
+import yoke
+import testing
+import std.json
+
+fn price(arguments: view List<json.Value>) -> json.Value {
+  var cents = 0
+  var mark = String.from("$")
+  if arguments.len() > 0 { cents = json.as_int(arguments.at(0)).unwrap_or(0) }
+  if arguments.len() > 1 { mark = json.as_str(arguments.at(1)).unwrap_or(String.new()) }
+  return json.Value.Str("{mark}{cents / 100}.{cents % 100 / 10}{cents % 10}")
+}
+
+fn twice(arguments: view List<json.Value>) -> json.Value {
+  return json.Value.Int(2 * json.as_int(arguments.at(0)).unwrap_or(0))
+}
+
+fn markup(_arguments: view List<json.Value>) -> json.Value { return json.Value.Str(String.from("<b>")) }
+
+fn longer(value: view json.Value, arguments: view List<json.Value>) -> Bool {
+  return json.as_str(value).unwrap_or(String.new()).len() > json.as_int(arguments.at(0)).unwrap_or(0)
+}
+
+fn never(_value: view json.Value, _arguments: view List<json.Value>) -> Bool { return false }
+
+fn page(self: view Shop, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var data = json.record()
+  data.put_int("cost", 1205)
+  data.put_str("name", "teapot")
+  return c.render_string(c.arg("t").unwrap_or(String.new()), data.value())
+}
+
+struct Shop {}
+
+impl yoke.Application for Shop {
+  fn setup(view self, app: mut yoke.App<Shop>) {
+    app.template_global("price", price)
+    app.template_global("twice", twice)
+    app.template_global("markup", markup)
+    app.template_test("longer", longer)
+    app.template_test("even", never)
+    app.get("/", "page", page)
+  }
+}
+
+// every byte percent encoded
+fn encoded(text: view String) -> String {
+  let digits = String.from("0123456789ABCDEF")
+  var out = String.new()
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    out.push_byte(37)
+    out.push_byte(digits.byte(b.to_int() / 16))
+    out.push_byte(digits.byte(b.to_int() % 16))
+  }
+  return move out
+}
+
+fn written(template: view String) -> String {
+  var client = testing.client(Shop {}, yoke.configure("a test secret at least thirty-two bytes long"))
+  return client.get("/?t={encoded(template)}").body.clone()
+}
+
+test "a template calls the functions of the application, with their arguments" {
+  assert_eq(written("{{{{ price(cost) }}}} {{{{ price(cost, 'EUR ') }}}} {{{{ price( twice(cost), ',' ) }}}}"), "$12.05 EUR 12.05 ,24.10")
+  assert_eq(written("{{{{ twice(2) + 1 }}}} {{% if twice(cost) > 2000 %}}big{{% endif %}} {{{{ price(cost)|replace('.', ',') }}}}"), "5 big $12,05")
+}
+
+test "what a template function returns is escaped unless marked safe" {
+  assert_eq(written("{{{{ markup() }}}} {{{{ markup()|safe }}}}"), "&lt;b&gt; <b>")
+}
+
+test "a template uses the tests of the application, which win over built-in ones" {
+  assert_eq(written("{{{{ name is longer(3) }}}} {{{{ name is longer(20) }}}} {{{{ name is not longer(3) }}}}"), "true false false")
+  assert_eq(written("{{{{ cost is even }}}} {{{{ 2 is even }}}}"), "false false")
+}
+
+test "the functions and tests stay for every page of a request" {
+  assert_eq(written("{{% for i in name %}}{{% endfor %}}{{{{ twice(1) }}}}{{{{ twice(2) }}}}{{{{ name is longer(1) }}}}"), "24true")
+}

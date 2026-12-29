@@ -70,6 +70,8 @@ Current version: **1.4.0** ([changes](CHANGELOG.md)).
 | `session.permanent = True` | `c.session_permanent(true)`; the cookie then lives `session_lifetime_s` and each request renews it |
 | `@app.template_filter()` | `app.template_filter("shout", f)`, with `f(text, argument) -> String`; its answer is escaped |
 | `app.jinja_env.globals` | `cfg.add_global("site", json_value)` |
+| `@app.template_global()` of a function | `app.template_global("price", f)`, with `f(arguments) -> json.Value`; `{{ price(item.cost, 'EUR') }}` |
+| `@app.template_test()` | `app.template_test("prime", f)`, with `f(value, arguments) -> Bool`; `{% if n is prime %}` |
 | `secure_filename` | `yoke.secure_filename(name)` |
 | `csrf.exempt` | `app.csrf_exempt("api")` |
 | `flask run`, `flask routes`, `@app.cli.command` | `cli.dispatch(app, cfg, commands, args)` from `yoke.cli` |
@@ -328,7 +330,7 @@ In tests, read the session through a view: `session_transaction` and `session_va
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters and converters of your own, nested blueprints, `url_value_preprocessor`, `url_defaults`, `OPTIONS`, external URLs, `_anchor`, subdomain blueprints | strict slashes (a final slash is optional), `host_matching` |
 | Views | functions, view classes, error handlers (by class, status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers of your own on streamed answers, global `current_app`, `teardown_appcontext` |
 | Request and response | args, form, files, JSON, headers, cookies, downloads, `send_file` (type, disposition, `ETag`, `Last-Modified`, one `Range`), request contexts outside a request, host, trusted hosts, proxy headers, remote address | |
-| Templates | inheritance, include, macros, `call` blocks, filters (and your own), globals, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category, `is` tests, whitespace control, `self.block()` | `namespace`, tests of your own, scoped and required blocks |
+| Templates | inheritance, include, macros, `call` blocks, filters, functions, tests and globals of your own, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category, `is` tests, whitespace control, `self.block()` | `namespace`, keyword arguments to functions of your own, scoped and required blocks |
 | Sessions and flashing | signed cookie session, server-side sessions in a `std.sql` file with id renewal, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface, other session backends |
 | Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |
 | Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, reloader, debugger (Yerux is compiled) |
