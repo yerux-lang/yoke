@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.5.0
+
 - `app.template_global`: templates call functions of the application, `{{ price(item.cost) }}`.
 - `app.template_test`: tests of your own after `is`, `{% if n is prime %}`; they win over built-in ones.
 
