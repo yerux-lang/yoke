@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.4.0
+
 - `Config.secret_key_fallbacks` (`YOKE_SECRET_KEY_FALLBACKS`): rotate the secret key without ending the sessions.
 - `Config.proxy_hops`: the client's address behind several proxies. `c.header_all(name)`.
 - `Config.session_samesite` and `Config.session_domain`.
