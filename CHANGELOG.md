@@ -16,6 +16,10 @@
   to count as an empty text), and filter arguments
   that were ignored before.
 
+## Unreleased
+
+## 1.6.0
+
 - Fixed: templates read a decimal literal such as `1.5` as a missing name, compared a decimal with a number as
   texts (`2.5 > 10` was true) and joined `price + 1` into `2.51`, without any error.
 - Templates: decimals in comparisons and arithmetic, and `/`.
