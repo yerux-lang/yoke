@@ -106,7 +106,9 @@ macro `box`, which writes it with `{{ caller() }}`; the body sees the names arou
 `get_flashed_messages(with_categories=true, category_filter=['error'])` filters the flashed messages. Blocks nest and can be
 overridden one by one. An included template is a page of its own, with its own `extends` and blocks, and sees
 the data, loop variables and macros of the template that includes it. `url_for('post', id=3, _anchor='comments')` ends the URL in a fragment. Whole-number arithmetic works with spaces around
-the sign: `{{ loop.index + 1 }}`, `{{ n * 2 }}`, `//` and `%` (and `+` joins texts). A subset of Jinja.
+the sign: `{{ loop.index + 1 }}`, `{{ n * 2 }}`, `//` and `%` (and `+` joins texts). `a if c else b`, `a ~ b`,
+`xs[0]`, `rows[n].name`, `[1, 2]` and `range(1, 4)` work too; `for x in xs if x > 1`, `loop.cycle('a', 'b')`,
+`loop.previtem`, `loop.nextitem`, `{% with a=1 %}`, `{% raw %}` and `{% filter upper %}`. A subset of Jinja.
 
 ## Five-minute tour
 

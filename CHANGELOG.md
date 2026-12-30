@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed: templates drew something else than written, without any error: `{{ 'a' if x else 'b' }}` drew
+  `true`, `a ~ b` drew its own source, and `xs[0]`, `range()` and `for x in xs if ..` drew nothing.
+- Templates: `value if condition else other`, `~`, indexes `xs[0]` and `rows[n].name`, list literals,
+  `range()`, `for x in xs if condition`, `loop.cycle()`, `loop.previtem` and `loop.nextitem`,
+  `{% with %}`, `{% raw %}` and `{% filter %}` blocks.
+- Changed: inside `[..]` an operator no longer splits the expression around it.
+
 ## 1.5.0
 
 - `app.template_global`: templates call functions of the application, `{{ price(item.cost) }}`.
