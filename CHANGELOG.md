@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.0
+
 - `Context.set_cookie_with` and `delete_cookie_with`: path, domain, SameSite, HttpOnly, Secure and lifetime
   (`cookie_options()`).
 - `Context.mimetype`, `content_length`, `referrer`, `user_agent`, `accept_languages` and `best_language`.
