@@ -107,10 +107,22 @@ parameters. A call stands alone in `{{ }}`. `{% call box('Title') %} body {% end
 macro `box`, which writes it with `{{ caller() }}`; the body sees the names around the `call`, not the macro's.
 `get_flashed_messages(with_categories=true, category_filter=['error'])` filters the flashed messages. Blocks nest and can be
 overridden one by one. An included template is a page of its own, with its own `extends` and blocks, and sees
-the data, loop variables and macros of the template that includes it. `url_for('post', id=3, _anchor='comments')` ends the URL in a fragment. Whole-number arithmetic works with spaces around
-the sign: `{{ loop.index + 1 }}`, `{{ n * 2 }}`, `//` and `%` (and `+` joins texts). `a if c else b`, `a ~ b`,
+the data, loop variables and macros of the template that includes it. `url_for('post', id=3, _anchor='comments')` ends the URL in a fragment. Arithmetic is as in
+Jinja: `{{ loop.index + 1 }}`, `{{ n * 2 }}`, `/` gives a decimal, `//` and `%` round down, and `+` joins two
+texts or two lists (`~` joins anything). `a if c else b`, `a ~ b`,
 `xs[0]`, `rows[n].name`, `[1, 2]` and `range(1, 4)` work too; `for x in xs if x > 1`, `loop.cycle('a', 'b')`,
-`loop.previtem`, `loop.nextitem`, `{% with a=1 %}`, `{% raw %}` and `{% filter upper %}`. A subset of Jinja.
+`loop.previtem`, `loop.nextitem`, `{% with a=1 %}`, `{% raw %}` and `{% filter upper %}`. Also `**`, `-x`,
+parentheses, `not in`, slices `xs[1:]`, objects `{'a': 1}`, `{% set a, b = 1, 2 %}`, `for k, v in d.items()`, and
+the methods `upper`, `lower`, `title`, `capitalize`, `strip`, `lstrip`, `rstrip`, `startswith`, `endswith`,
+`replace`, `split`, `join`, `count`, `find`, `isdigit` (text), `count`, `index` (lists), `get`, `items`, `keys`
+and `values` (objects).
+
+A subset of Jinja, and what is outside it is an error of the page, never an empty or a different page: unknown
+syntax, tags, filters, functions and methods, arguments a filter does not take, and arithmetic or ordering with a
+missing value. A missing variable still prints nothing. `|safe` holds for the value it is written on: in
+`a ~ b|safe` only `b` is left as it is. Known differences: `truncate(n)` keeps `n` characters and adds `...`
+(Jinja counts the dots and does not cut words), `tojson` needs `|safe`, and `{% set %}` of a block, `namespace()`,
+`autoescape` and recursive loops are errors.
 
 ## Five-minute tour
 
@@ -334,7 +346,7 @@ In tests, read the session through a view: `session_transaction` and `session_va
 | Routing | verbs, `int`/`float`/`uuid`/`path` converters and converters of your own, nested blueprints, `url_value_preprocessor`, `url_defaults`, `OPTIONS`, external URLs, `_anchor`, subdomain blueprints | strict slashes (a final slash is optional), `host_matching` |
 | Views | functions, view classes, error handlers (by class, status and catch-all, also per blueprint, panics included), before/after/teardown hooks, `after_this_request`, streaming and server-sent events, WebSocket routes | async views, headers of your own on streamed answers, global `current_app`, `teardown_appcontext` |
 | Request and response | args, form, files, JSON, headers, cookies, downloads, `send_file` (type, disposition, `ETag`, `Last-Modified`, one `Range`), request contexts outside a request, host, trusted hosts, proxy headers, remote address | |
-| Templates | inheritance, include, macros, `call` blocks, filters, functions, tests and globals of your own, whole-number arithmetic, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category, `is` tests, whitespace control, `self.block()` | `namespace`, keyword arguments to functions of your own, scoped and required blocks |
+| Templates | inheritance, include, macros, `call` blocks, filters, functions, tests and globals of your own, arithmetic, methods of texts, lists and objects, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category, `is` tests, whitespace control, `self.block()` | `namespace`, keyword arguments to functions of your own, scoped and required blocks |
 | Sessions and flashing | signed cookie session, server-side sessions in a `std.sql` file with id renewal, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface, other session backends |
 | Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |
 | Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, reloader, debugger (Yerux is compiled) |

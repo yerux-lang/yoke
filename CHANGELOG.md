@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Fixed: whatever a template did not understand drew nothing or something else without any error, such as
+  `{{ s.upper() }}`, `{{ (a + b) * 2 }}`, `{% set a, b = 1, 2 %}`, `for k, v in d.items()`, a loop over an object,
+  `{% else if %}` or `reverse` and `join` of a text. Expressions are now read as a whole: they work or the page
+  is an error. `-7 // 2` is `-4` and `%` follows the divisor, as in Jinja; `sort`, `min`, `max`, `unique` and
+  `groupby` ignore case.
+- Fixed: `{{ a ~ b|safe }}`, `{{ a if c else b|safe }}` and `{{ a|e|safe }}` wrote `a` without escaping it.
+- Templates: methods of texts, lists and objects, `**`, parentheses, unary `-`, slices, object literals,
+  unpacking in `set` and `for`, the filters `escape` and `forceescape`, `sum(attribute=)`, `join(attribute=)`.
+- Changed: errors for `+` between a text and a number, arithmetic or ordering with a missing value (it used
+  to count as an empty text), and filter arguments
+  that were ignored before.
+
 - Fixed: templates read a decimal literal such as `1.5` as a missing name, compared a decimal with a number as
   texts (`2.5 > 10` was true) and joined `price + 1` into `2.51`, without any error.
 - Templates: decimals in comparisons and arithmetic, and `/`.

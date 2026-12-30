@@ -11,3 +11,4 @@
 : App\.fn find\(
 : Server\.fn hosted_stream\(
 : Context\.fn names_host\(
+^expressions: 

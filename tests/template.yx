@@ -375,5 +375,167 @@ test "decimals are numbers, not names or texts" {
   gives("{{% if x > 10 %}}big{{% else %}}small{{% endif %}} {{% if x < 10 %}}y{{% endif %}} {{% if x > 1.5 %}}y{{% endif %}}", "small y y")
   gives("{{{{ x + 1 }}}} {{{{ x * 2 }}}} {{{{ 1.5 - 1 }}}} {{{{ 7 / 2 }}}} {{{{ 7 // 2 }}}}", "3.5 5.0 0.5 3.5 3")
   assert(filtered_by("{{{{ 1 / 0 }}}}").starts_with("error: "))
-  assert(filtered_by("{{{{ x // 1 }}}}").starts_with("error: "))
+  gives("{{{{ x // 1 }}}} {{{{ 7.5 % 2 }}}}", "2.0 1.5")
+}
+
+
+// Each construct of the reference syntax gives the right result or an error: never an empty or a wrong page
+// that says nothing.
+fn reference(source: view String) -> String {
+  var all = template.templates()
+  all.add("page", source)
+  let data = json.parse("{{\"s\":\"ada <b>\",\"w\":\"Hello World\",\"n\":7,\"neg\":-7,\"f\":2.5,\"xs\":[1,2,3],\"e\":[],\"names\":[\"b\",\"A\",\"c\"],\"d\":{{\"a\":1,\"b\":2}},\"rows\":[[1,\"x\"],[2,\"y\"]],\"u\":\"<i>\",\"t\":true,\"nil\":null,\"users\":[{{\"name\":\"ann\",\"age\":30}},{{\"name\":\"bo\",\"age\":5}}]}}").unwrap()
+  match template.render(all, "page", move data, List<template.Link>.new()) {
+    Ok(made) => { return "={made}" }
+    Err(problem) => { return "error: {problem}" }
+  }
+}
+
+// `wanted` is the page, or None for an error
+fn check_reference(source: view String, wanted: view String, fails: Bool) -> Int {
+  let made = reference(source)
+  if fails {
+    if made.starts_with("error: ") { return 0 }
+  } else {
+    let expected = "={wanted}"
+    if made.eq(expected) { return 0 }
+  }
+  print("{source}  ->  {made}")
+  return 1
+}
+
+test "reference syntax, group 1" {
+  var wrong = 0
+  wrong = wrong + check_reference("{{{{ s.upper() }}}}", "ADA &lt;B&gt;", false)
+  wrong = wrong + check_reference("{{{{ w.lower() }}}}", "hello world", false)
+  wrong = wrong + check_reference("{{{{ w.replace('o','0') }}}}", "Hell0 W0rld", false)
+  wrong = wrong + check_reference("{{% if w.startswith('He') %}}y{{% endif %}}", "y", false)
+  wrong = wrong + check_reference("{{{{ '-'.join(w.split()) }}}}", "Hello-World", false)
+  wrong = wrong + check_reference("{{{{ d.get('a') }}}}{{{{ d.get('z', 'n') }}}}", "1n", false)
+  wrong = wrong + check_reference("{{{{ missing.upper() }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ s.nope() }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ n.upper() }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ foo() }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ n n }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ n + }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ (n }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ n? }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ 'abc }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ n = 2 }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ s|nope }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ s|upper(1) }}}}", "", true)
+  wrong = wrong + check_reference("{{% if %}}x{{% endif %}}", "", true)
+  assert(wrong == 0)
+}
+
+test "reference syntax, group 2" {
+  var wrong = 0
+  wrong = wrong + check_reference("{{% if n = 7 %}}x{{% endif %}}", "", true)
+  wrong = wrong + check_reference("{{% if t %}}a{{% else if n %}}b{{% endif %}}", "", true)
+  wrong = wrong + check_reference("{{% bogus %}}", "", true)
+  wrong = wrong + check_reference("{{% if t %}}a", "", true)
+  wrong = wrong + check_reference("{{% endif %}}", "", true)
+  wrong = wrong + check_reference("{{% block a b %}}{{% endblock %}}", "", true)
+  wrong = wrong + check_reference("{{{{ d.a }}}}{{{{ d['b'] }}}}{{{{ xs.0 }}}}{{{{ rows.1.1 }}}}", "121y", false)
+  wrong = wrong + check_reference("{{{{ missing }}}}|{{{{ missing.x }}}}|{{{{ d.z }}}}", "||", false)
+  wrong = wrong + check_reference("{{{{ (t) }}}}{{% if (e or xs) and n %}}y{{% endif %}}", "truey", false)
+  wrong = wrong + check_reference("{{% if nil == none %}}y{{% endif %}}", "y", false)
+  wrong = wrong + check_reference("{{% if 'z' not in names %}}y{{% endif %}}", "y", false)
+  wrong = wrong + check_reference("{{% if not n == 1 %}}y{{% endif %}}", "y", false)
+  wrong = wrong + check_reference("{{% for x in xs %}}{{{{ x }}}}{{% endfor %}}", "123", false)
+  wrong = wrong + check_reference("{{% for k, v in d.items() %}}{{{{ k }}}}={{{{ v }}}};{{% endfor %}}", "a=1;b=2;", false)
+  wrong = wrong + check_reference("{{% for a, b in rows %}}{{{{ a }}}}{{{{ b }}}}{{% endfor %}}", "1x2y", false)
+  wrong = wrong + check_reference("{{% for k in d %}}{{{{ k }}}}{{% endfor %}}", "ab", false)
+  wrong = wrong + check_reference("{{% for c in 'né' %}}[{{{{ c }}}}]{{% endfor %}}", "[n][é]", false)
+  wrong = wrong + check_reference("{{% for x in n %}}{{{{ x }}}}{{% endfor %}}", "", true)
+  wrong = wrong + check_reference("{{% for a, b in xs %}}{{% endfor %}}", "", true)
+  wrong = wrong + check_reference("{{% for 1 in xs %}}{{% endfor %}}", "", true)
+  assert(wrong == 0)
+}
+
+test "reference syntax, group 3" {
+  var wrong = 0
+  wrong = wrong + check_reference("{{% for x in xs %}}{{{{ loop.indx }}}}{{% endfor %}}", "", true)
+  wrong = wrong + check_reference("{{% for x in xs recursive %}}{{% endfor %}}", "", true)
+  wrong = wrong + check_reference("{{% for x in e %}}a{{% else %}}none{{% endfor %}}", "none", false)
+  wrong = wrong + check_reference("{{% with a=1, b=s %}}{{{{ a }}}}{{{{ b }}}}{{% endwith %}}", "1ada &lt;b&gt;", false)
+  wrong = wrong + check_reference("{{{{ u }}}}", "&lt;i&gt;", false)
+  wrong = wrong + check_reference("{{{{ u|safe }}}}", "<i>", false)
+  wrong = wrong + check_reference("{{{{ u|escape|safe }}}}", "&lt;i&gt;", false)
+  wrong = wrong + check_reference("{{% set a, b = 1, 2 %}}{{{{ a }}}}{{{{ b }}}}", "12", false)
+  wrong = wrong + check_reference("{{% set a, b = rows.0 %}}{{{{ a }}}}{{{{ b }}}}", "1x", false)
+  wrong = wrong + check_reference("{{% set p = 1, 2 %}}{{{{ p|join('+') }}}}", "1+2", false)
+  wrong = wrong + check_reference("{{% set a, b = 1, 2, 3 %}}", "", true)
+  wrong = wrong + check_reference("{{% set a, b = 5 %}}", "", true)
+  wrong = wrong + check_reference("{{% set a.b = 1 %}}", "", true)
+  wrong = wrong + check_reference("{{% set x %}}y{{% endset %}}", "", true)
+  wrong = wrong + check_reference("{{% set x += 1 %}}", "", true)
+  wrong = wrong + check_reference("{{{{ (n + 1) * 2 }}}}", "16", false)
+  wrong = wrong + check_reference("{{{{ n+1 }}}}{{{{ n-1 }}}}", "86", false)
+  wrong = wrong + check_reference("{{{{ -n }}}}", "-7", false)
+  wrong = wrong + check_reference("{{{{ -7 // 2 }}}} {{{{ neg % 3 }}}} {{{{ 7 % -3 }}}}", "-4 2 -2", false)
+  wrong = wrong + check_reference("{{{{ 2 ** 10 }}}}", "1024", false)
+  assert(wrong == 0)
+}
+
+test "reference syntax, group 4" {
+  var wrong = 0
+  wrong = wrong + check_reference("{{{{ n / 2 }}}}", "3.5", false)
+  wrong = wrong + check_reference("{{{{ 1 + f }}}}", "3.5", false)
+  wrong = wrong + check_reference("{{{{ 9223372036854775807 + 1 }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ n / 0 }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ 2 ** 100 }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ n + missing }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ w + 1 }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ w + '!' }}}}", "Hello World!", false)
+  wrong = wrong + check_reference("{{{{ 'n=' ~ n }}}}", "n=7", false)
+  wrong = wrong + check_reference("{{{{ (xs + [4])|sum }}}}", "10", false)
+  wrong = wrong + check_reference("{{{{ xs[-1] }}}}{{{{ xs[1:]|join }}}}{{{{ w[0] }}}}{{{{ w[:5] }}}}", "323HHello", false)
+  wrong = wrong + check_reference("{{{{ {{'k': n}}['k'] }}}}{{{{ {{'k': 'v'}}.k }}}}", "7v", false)
+  wrong = wrong + check_reference("{{% if f == 2.5 %}}y{{% endif %}}{{% if 1 == 1.0 %}}y{{% endif %}}", "yy", false)
+  wrong = wrong + check_reference("{{% if nil > 1 %}}y{{% endif %}}", "", true)
+  wrong = wrong + check_reference("{{% if w > 1 %}}y{{% endif %}}", "", true)
+  wrong = wrong + check_reference("{{% if 1 < n < 9 %}}y{{% endif %}}", "", true)
+  wrong = wrong + check_reference("{{% if n is nope %}}{{% endif %}}", "", true)
+  wrong = wrong + check_reference("{{% if x is defined %}}a{{% else %}}b{{% endif %}}{{% if d.a is defined %}}y{{% endif %}}", "by", false)
+  wrong = wrong + check_reference("{{{{ names|sort|join }}}}", "Abc", false)
+  wrong = wrong + check_reference("{{{{ names|max }}}}{{{{ names|min }}}}", "cA", false)
+  assert(wrong == 0)
+}
+
+test "reference syntax, group 5" {
+  var wrong = 0
+  wrong = wrong + check_reference("{{{{ users|map(attribute='name')|join(', ') }}}}", "ann, bo", false)
+  wrong = wrong + check_reference("{{{{ users|sum(attribute='age') }}}}", "35", false)
+  wrong = wrong + check_reference("{{{{ users|join(' ', attribute='name') }}}}", "ann bo", false)
+  wrong = wrong + check_reference("{{{{ names|map('upper')|join }}}}", "BAC", false)
+  wrong = wrong + check_reference("{{{{ names|map('replace', 'b', 'z')|join }}}}", "zAc", false)
+  wrong = wrong + check_reference("{{{{ 'abc'|reverse }}}}{{{{ 'abc'|first }}}}{{{{ 'ab'|list|length }}}}", "cbaa2", false)
+  wrong = wrong + check_reference("{{{{ missing|default('d') }}}}{{{{ 0|default('z', true) }}}}{{{{ 0|default('z') }}}}", "dz0", false)
+  wrong = wrong + check_reference("{{{{ 3.9|int }}}}{{{{ '4'|int }}}}{{{{ 'x'|int(5) }}}}{{{{ -2.5|abs }}}}", "3452.5", false)
+  wrong = wrong + check_reference("{{{{ 42|length }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ xs|join:'-' }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ xs|join(sep='x') }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ w|title(1) }}}}", "", true)
+  wrong = wrong + check_reference("{{{{ items|sum(start=1) }}}}", "", true)
+  wrong = wrong + check_reference("{{% include 'none' %}}", "", true)
+  wrong = wrong + check_reference("{{% if t %}}{{{{ super() }}}}{{% endif %}}ok", "ok", false)
+  wrong = wrong + check_reference("{{{{ u if t else 'x'|safe }}}}", "&lt;i&gt;", false)
+  wrong = wrong + check_reference("{{{{ u ~ '<br>'|safe }}}}", "&lt;i&gt;<br>", false)
+  wrong = wrong + check_reference("{{{{ t and u|safe }}}}", "&lt;i&gt;", false)
+  wrong = wrong + check_reference("{{{{ u|e|safe }}}}", "&lt;i&gt;", false)
+  wrong = wrong + check_reference("{{% set v = u %}}{{{{ v }}}}", "&lt;i&gt;", false)
+  assert(wrong == 0)
+}
+
+test "reference syntax, group 6" {
+  var wrong = 0
+  wrong = wrong + check_reference("{{{{ [u] }}}}", "[&#34;&lt;i&gt;&#34;]", false)
+  wrong = wrong + check_reference("{{{{ u.upper() }}}}", "&lt;I&gt;", false)
+  wrong = wrong + check_reference("{{% macro m(x) %}}<{{{{ x }}}}>{{% endmacro %}}{{{{ m(u) }}}}{{{{ m(u)|safe }}}}", "<&lt;i&gt;><&lt;i&gt;>", false)
+  wrong = wrong + check_reference("{{% macro m() %}}x{{% endmacro %}}{{{{ m()|upper }}}}", "", true)
+  wrong = wrong + check_reference("{{% macro m() %}}x{{% endmacro %}}{{{{ m() ~ m() }}}}", "", true)
+  wrong = wrong + check_reference("{{% filter upper %}}a{{{{ u }}}}{{% endfilter %}}", "A&LT;I&GT;", false)
+  assert(wrong == 0)
 }
