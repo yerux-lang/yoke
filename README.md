@@ -45,6 +45,9 @@ Current version: **1.7.0** ([changes](CHANGELOG.md)).
 | `request.headers` / `cookies` | `c.header(n)` / `c.cookie(n)` |
 | `session[k]` | `c.session_get` / `session_set` / `session_pop` / `session_clear` (signed cookie) |
 | `response.set_cookie`, `delete_cookie` | `c.set_cookie(n, v, max_age_s)`, `c.delete_cookie(n)` |
+| `set_cookie(path=…, domain=…, samesite=…, httponly=…)` | `c.set_cookie_with(n, v, options)` with `yoke.cookie_options()` |
+| `request.mimetype`, `referrer`, `user_agent`, `accept_languages.best_match` | `c.mimetype()`, `c.referrer()`, `c.user_agent()`, `c.best_language(offered)` |
+| `response.make_conditional` | `c.make_conditional(response)` |
 | signed cookies (`itsdangerous`) | `c.set_signed_cookie(n, v, max_age_s)`, `c.signed_cookie(n)` |
 | `g` | `c.set_g(n, json)` / `c.g(n)` |
 | `flash`, `get_flashed_messages()` | `c.flash(msg)`, and the same call in templates |

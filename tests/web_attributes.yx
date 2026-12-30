@@ -1,0 +1,113 @@
+// mode: run
+// Cookie attributes, what the request says about its sender, conditional answers and a settings file from a variable.
+import std.http.server
+import testing
+import yoke
+
+struct Site {}
+
+fn cookies(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var options = yoke.cookie_options()
+  options.path = String.from("/app")
+  options.domain = String.from("example.org")
+  options.same_site = String.from("Strict")
+  options.http_only = false
+  options.max_age_s = 60
+  let _ = c.set_cookie_with("a", "1", options)?
+  let _ = c.delete_cookie_with("b", options)?
+  return Ok(yoke.text("ok"))
+}
+
+fn refused(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var options = yoke.cookie_options()
+  let which = c.view_arg("which")
+  if which.eq("path") { options.path = String.from("/a;Domain=evil") }
+  if which.eq("domain") { options.domain = String.from("a b") }
+  if which.eq("samesite") { options.same_site = String.from("lax") }
+  if which.eq("none") { options.same_site = String.from("None") }
+  let _ = c.set_cookie_with("a", "1", options)?
+  return Ok(yoke.text("set"))
+}
+
+fn about(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var offered = List<String>.new()
+  offered.push(String.from("en"))
+  offered.push(String.from("es-AR"))
+  offered.push(String.from("fr"))
+  let best = match c.best_language(offered) { Some(found) => { move found } None => { String.from("-") } }
+  let length = match c.content_length() { Some(found) => { "{found}" } None => { String.from("-") } }
+  return Ok(yoke.text("{c.mimetype()}|{length}|{c.referrer()}|{c.user_agent()}|{c.accept_languages().join(",")}|{best}"))
+}
+
+fn page(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var answer = yoke.text("the page")
+  c.make_conditional(answer)
+  return Ok(move answer)
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/cookies", "cookies", cookies)
+    app.get("/refused/<which>", "refused", refused)
+    app.route("GET,POST", "/about", "about", about)
+    app.get("/page", "page", page)
+  }
+}
+
+fn client() -> testing.Client<Site> {
+  return testing.client(Site {}, yoke.configure("a secret only for the tests, 32 bytes"))
+}
+
+fn headers(name: view String, value: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push((name.clone(), value.clone()))
+  return move out
+}
+
+test "a cookie takes the attributes asked for" {
+  var visitor = client()
+  let answer = visitor.get("/cookies")
+  var lines = List<String>.new()
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Set-Cookie") { lines.push(answer.headers.at(i).1.clone()) }
+  }
+  assert_eq(lines.join("\n"), "a=1; Path=/app; Domain=example.org; SameSite=Strict; Max-Age=60\nb=; Path=/app; Domain=example.org; SameSite=Strict; Max-Age=0")
+}
+
+test "an attribute that would break the cookie is refused" {
+  var visitor = client()
+  assert_eq(visitor.get("/refused/nothing").status, 200)
+  assert_eq(visitor.get("/refused/path").status, 500)
+  assert_eq(visitor.get("/refused/domain").status, 500)
+  assert_eq(visitor.get("/refused/samesite").status, 500)
+  assert_eq(visitor.get("/refused/none").status, 500)
+}
+
+test "what the request says about its sender" {
+  var visitor = client()
+  var sent = headers("Accept-Language", "de;q=0.2, es;q=0.9, fr;q=0, en-US;q=0.5")
+  sent.push((String.from("Referer"), String.from("https://example.org/a")))
+  sent.push((String.from("User-Agent"), String.from("probe/1")))
+  let answer = visitor.request_with("POST", "/about", sent, "Text/Plain; charset=utf-8", "hello")
+  assert_eq(answer.body, "text/plain|5|https://example.org/a|probe/1|es,en-us,de|es-AR")
+  assert_eq(visitor.request_with("GET", "/about", headers("Accept-Language", "pt, *;q=0.1"), "", "").body.ends_with("|pt,*|en"), true)
+  assert_eq(visitor.request_with("GET", "/about", headers("Accept-Language", "pt"), "", "").body.ends_with("|pt|-"), true)
+}
+
+test "an answer the visitor already has becomes a 304" {
+  var visitor = client()
+  let first = visitor.get("/page")
+  assert_eq(first.status, 200)
+  let tag = testing.header(first, "ETag")
+  assert_eq(tag.len(), 34)
+  let again = visitor.request_with("GET", "/page", headers("If-None-Match", "\"other\", W/{tag}"), "", "")
+  assert_eq(again.status, 304)
+  assert_eq(again.body, "")
+  assert_eq(visitor.request_with("GET", "/page", headers("If-None-Match", "\"other\""), "", "").body, "the page")
+}
+
+test "the settings file a variable names" {
+  var cfg = yoke.configure("a secret only for the tests, 32 bytes")
+  assert_eq(cfg.from_envvar("YOKE_TEST_SETTINGS_NOT_SET", true).unwrap(), false)
+  assert_eq(cfg.from_envvar("YOKE_TEST_SETTINGS_NOT_SET", false).is_err(), true)
+}

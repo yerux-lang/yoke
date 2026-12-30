@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `Context.set_cookie_with` and `delete_cookie_with`: path, domain, SameSite, HttpOnly, Secure and lifetime
+  (`cookie_options()`).
+- `Context.mimetype`, `content_length`, `referrer`, `user_agent`, `accept_languages` and `best_language`.
+- `Context.make_conditional`: an `ETag` for the answer and a 304 when the visitor has it.
+- `Config.from_envvar`: the settings file that an environment variable names.
+
 ## 1.7.0
 
 - Requests: `c.args_list`, `c.form_list`, `c.value`, `c.query_string`, `c.full_path`, `c.url`, `c.base_url`,

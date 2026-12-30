@@ -81,22 +81,27 @@ yoke: Config.fn add_global(mut self, name: view String, value: json.Value)
 yoke: Config.fn add_template(mut self, name: view String, source: view String)
 yoke: Config.fn from_env(mut self) -> Result<Bool, String>
 yoke: Config.fn from_environment(mut self, directory: view String) -> Result<String, String>
+yoke: Config.fn from_envvar(mut self, name: view String, silent: Bool) -> Result<Bool, String>
 yoke: Config.fn from_object<T: Settings>(mut self, object: view T)
 yoke: Config.fn from_toml(mut self, file: view String) -> Result<Bool, String>
 yoke: Config.fn get(view self, name: view String) -> Option<String>
 yoke: Config.fn set(mut self, name: view String, value: view String)
+yoke: Context.fn accept_languages(view self) -> List<String>
 yoke: Context.fn after_this_request(mut self, change: fn(mut Response))
 yoke: Context.fn arg(view self, name: view String) -> Option<String>
 yoke: Context.fn args_list(view self, name: view String) -> List<String>
 yoke: Context.fn base_url(view self) -> Result<String, Abort>
 yoke: Context.fn basic_auth(view self) -> Option<(String, String)>
 yoke: Context.fn bearer_token(view self) -> Option<String>
+yoke: Context.fn best_language(view self, offered: view List<String>) -> Option<String>
 yoke: Context.fn blueprint(view self) -> String
+yoke: Context.fn content_length(view self) -> Option<Int>
 yoke: Context.fn cookie(view self, name: view String) -> Option<String>
 yoke: Context.fn csrf_token(mut self) -> Result<String, Abort>
 yoke: Context.fn csrf_valid(view self) -> Bool
 yoke: Context.fn debug(mut self, message: view String)
 yoke: Context.fn delete_cookie(mut self, name: view String)
+yoke: Context.fn delete_cookie_with(mut self, name: view String, options: view CookieOptions) -> Result<Bool, Abort>
 yoke: Context.fn emit(mut self, name: view String, detail: view String)
 yoke: Context.fn error(mut self, message: view String)
 yoke: Context.fn external_url(view self, endpoint: view String, params: view List<(String, String)>) -> Result<String, Abort>
@@ -113,8 +118,11 @@ yoke: Context.fn info(mut self, message: view String)
 yoke: Context.fn is_json(view self) -> Bool
 yoke: Context.fn json_body(view self) -> Result<json.Value, Abort>
 yoke: Context.fn log_at(mut self, level: view String, message: view String)
+yoke: Context.fn make_conditional(view self, answer: mut Response)
+yoke: Context.fn mimetype(view self) -> String
 yoke: Context.fn query_string(view self) -> String
 yoke: Context.fn redirect_to(view self, endpoint: view String) -> Result<Response, Abort>
+yoke: Context.fn referrer(view self) -> String
 yoke: Context.fn remote_addr(view self) -> String
 yoke: Context.fn render(mut self, name: view String, data: json.Value) -> Result<Response, Abort>
 yoke: Context.fn render_string(mut self, source: view String, data: json.Value) -> Result<Response, Abort>
@@ -128,6 +136,7 @@ yoke: Context.fn session_pop(mut self, key: view String)
 yoke: Context.fn session_renew(mut self)
 yoke: Context.fn session_set(mut self, key: view String, value: view String)
 yoke: Context.fn set_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort>
+yoke: Context.fn set_cookie_with(mut self, name: view String, value: view String, options: view CookieOptions) -> Result<Bool, Abort>
 yoke: Context.fn set_g(mut self, name: view String, value: json.Value)
 yoke: Context.fn set_signed_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort>
 yoke: Context.fn setting(view self, name: view String) -> Option<String>
@@ -137,6 +146,7 @@ yoke: Context.fn url(view self) -> Result<String, Abort>
 yoke: Context.fn url_for(view self, endpoint: view String) -> Result<String, Abort>
 yoke: Context.fn url_params(view self, endpoint: view String, params: view List < (String, String) >) -> Result<String, Abort>
 yoke: Context.fn url_with(view self, endpoint: view String, name: view String, value: view String) -> Result<String, Abort>
+yoke: Context.fn user_agent(view self) -> String
 yoke: Context.fn value(view self, name: view String) -> Option<String>
 yoke: Context.fn view_arg(view self, name: view String) -> String
 yoke: Context.fn view_int(view self, name: view String) -> Int
@@ -159,6 +169,7 @@ yoke: fn abort_class(class: view String, code: Int, message: view String) -> Abo
 yoke: fn abort_json(code: Int, value: view json.Value) -> Abort
 yoke: fn abort_with(code: Int, message: view String) -> Abort
 yoke: fn configure(secret_key: view String) -> Config
+yoke: fn cookie_options() -> CookieOptions
 yoke: fn error_class(a: view Abort) -> String
 yoke: fn error_message(a: view Abort) -> String
 yoke: fn escape(s: view String) -> String
@@ -191,6 +202,7 @@ yoke: struct Abort
 yoke: struct App
 yoke: struct Config
 yoke: struct Context
+yoke: struct CookieOptions
 yoke: struct Event
 yoke: struct LogRecord
 yoke: struct SendOptions

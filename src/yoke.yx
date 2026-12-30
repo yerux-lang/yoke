@@ -571,6 +571,17 @@ impl Config {
     return apply(self, found)
   }
 
+  /// As `from_envvar`: the TOML file that the environment variable `name` names. An error when the variable is
+  /// not set, unless `silent`, which then gives false.
+  fn from_envvar(mut self, name: view String, silent: Bool) -> Result<Bool, String> {
+    let file = env.get(name).unwrap_or(String.new())
+    if file.is_empty() {
+      if silent { return Ok(false) }
+      return Err("the environment variable {name} does not name a configuration file")
+    }
+    return self.from_toml(file)
+  }
+
   /// Apply typed YOKE_* overrides to the current config, and keep each `YOKE_APP_<NAME>` as the setting
   /// `<name>` (in lower case).
   fn from_env(mut self) -> Result<Bool, String> {
@@ -1207,6 +1218,90 @@ pub struct Context {
   secret_fallbacks: List<String>,
 }
 
+/// The attributes of a cookie for `set_cookie_with`: `cookie_options()` is HttpOnly, SameSite=Lax, on "/", until
+/// the browser closes. An empty `domain` keeps the cookie to the host that set it.
+pub struct CookieOptions { max_age_s: Int, path: String, domain: String, http_only: Bool, same_site: String, secure: Bool }
+
+pub fn cookie_options() -> CookieOptions {
+  return CookieOptions { max_age_s: 0, path: String.from("/"), domain: String.new(), http_only: true, same_site: String.from("Lax"), secure: false }
+}
+
+fn valid_cookie_path(path: view String) -> Bool {
+  if !path.starts_with("/") { return false }
+  for i in 0..path.len() {
+    let b = path.byte(i)
+    if b <= 32 || b >= 127 || b == 59 { return false }
+  }
+  return true
+}
+
+// the language of "es-ar" is "es"
+fn primary(tag: view String) -> String {
+  let dash = tag.find("-")
+  return if dash < 0 { tag.clone() } else { String.from(tag.slice(0, dash)) }
+}
+
+// the quality of one entry in thousandths, 1000 without one
+fn quality(parameters: view String) -> Int {
+  let at = parameters.find("q=")
+  if at < 0 { return 1000 }
+  var value = 0
+  var scale = 1000
+  var seen = false
+  for i in at + 2..parameters.len() {
+    let b = parameters.byte(i)
+    if b == 46 && !seen {
+      seen = true
+      continue
+    }
+    if b < 48 || b > 57 { break }
+    if !seen { value = value * 10 + (b - 48) * 1000 } else {
+      scale = scale / 10
+      value = value + (b - 48) * scale
+    }
+    if value > 1000 { return 1000 }
+  }
+  return value
+}
+
+// the names of a weighted list, the heaviest first and as written among equals
+fn ranked(header: view String) -> List<String> {
+  var names = List<String>.new()
+  var weights = List<Int>.new()
+  let entries = header.split(",")
+  for i in 0..entries.len() {
+    if names.len() >= 64 { break }
+    let entry = String.from(entries.at(i).trim())
+    if entry.is_empty() { continue }
+    let semi = entry.find(";")
+    var name = entry.clone()
+    var weight = 1000
+    if semi >= 0 {
+      name = entry.slice(0, semi)
+      weight = quality(entry.slice(semi + 1, entry.len()).to_lower())
+    }
+    let bare = String.from(name.trim())
+    if bare.is_empty() || weight == 0 { continue }
+    var at = 0
+    while at < weights.len() && weights.at(at) >= weight { at = at + 1 }
+    names.insert(at, bare.to_lower())
+    weights.insert(at, weight)
+  }
+  return move names
+}
+
+// whether an If-None-Match list holds `tag`, comparing weakly as RFC 9110 asks for GET
+fn listed_tag(header: view String, tag: view String) -> Bool {
+  let parts = header.split(",")
+  for i in 0..parts.len() {
+    var item = String.from(parts.at(i).trim())
+    if item.eq("*") { return true }
+    if item.starts_with("W/") { item = String.from(item.slice(2, item.len())) }
+    if item.eq(tag) { return true }
+  }
+  return false
+}
+
 fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
   for i in 0..pairs.len() {
     if pairs.at(i).0.eq(name) { return Some(pairs.at(i).1.clone()) }
@@ -1435,6 +1530,106 @@ impl Context {
     if self.secure_cookies { secure = "; Secure" }
     self.cookies.push("{name}={value}; Path=/; HttpOnly; SameSite=Lax{age}{secure}")
     return Ok(true)
+  }
+
+  /// `set_cookie` choosing its attributes, as Flask's `set_cookie(path=.., domain=.., samesite=.., httponly=..)`:
+  /// `var options = yoke.cookie_options()`, then change its fields. `secure_cookies` still adds `Secure`, and
+  /// "None" needs it, as browsers do.
+  fn set_cookie_with(mut self, name: view String, value: view String, options: view CookieOptions) -> Result<Bool, Abort> {
+    if !cookie_token(name, false) || !cookie_token(value, true) || name.len() + value.len() > 4000 {
+      return Err(fault(500, "the cookie {name} has a character or a length that a cookie cannot carry"))
+    }
+    let secure = options.secure || self.secure_cookies
+    if !valid_cookie_path(options.path) { return Err(fault(500, "the cookie {name} has a path that starts without / or holds a character a path cannot")) }
+    if !valid_domain(options.domain) { return Err(fault(500, "the cookie {name} has a domain that is not a host name")) }
+    if !valid_samesite(options.same_site) { return Err(fault(500, "the cookie {name}: same_site is Lax, Strict or None")) }
+    if options.same_site.eq("None") && !secure { return Err(fault(500, "the cookie {name}: same_site None needs a secure cookie")) }
+    var line = "{name}={value}; Path={options.path}"
+    if !options.domain.is_empty() { line.push_str("; Domain={options.domain}") }
+    if options.http_only { line.push_str("; HttpOnly") }
+    line.push_str("; SameSite={options.same_site}")
+    if options.max_age_s > 0 { line.push_str("; Max-Age={options.max_age_s}") }
+    if secure { line.push_str("; Secure") }
+    self.cookies.push(move line)
+    return Ok(true)
+  }
+
+  /// Delete a cookie that `set_cookie_with` wrote: a browser only forgets it under the same path and domain.
+  fn delete_cookie_with(mut self, name: view String, options: view CookieOptions) -> Result<Bool, Abort> {
+    var gone = cookie_options()
+    gone.path = options.path.clone()
+    gone.domain = options.domain.clone()
+    gone.http_only = options.http_only
+    gone.same_site = options.same_site.clone()
+    gone.secure = options.secure
+    let _ = self.set_cookie_with(name, "", gone)?
+    let last = self.cookies.len() - 1
+    let line = self.cookies.at(last).replace("SameSite={options.same_site}", "SameSite={options.same_site}; Max-Age=0")
+    self.cookies.set(last, move line)
+    return Ok(true)
+  }
+
+  /// The media type of the request's body in lower case, without its parameters; "" without one.
+  fn mimetype(view self) -> String {
+    let kind = or_empty(self.header("content-type")).to_lower()
+    let semi = kind.find(";")
+    let main = if semi >= 0 { kind.slice(0, semi) } else { kind.clone() }
+    return String.from(main.trim())
+  }
+
+  /// The length the request announces for its body; None without one.
+  fn content_length(view self) -> Option<Int> {
+    var length = 0
+    let given = or_empty(self.header("content-length"))
+    if !given.parse_int(length) || length < 0 { return None }
+    return Some(length)
+  }
+
+  /// The page the visitor says they came from, "" without one. A visitor can send anything here.
+  fn referrer(view self) -> String { return or_empty(self.header("referer")) }
+
+  /// The browser or program the visitor says it is, "" without one.
+  fn user_agent(view self) -> String { return or_empty(self.header("user-agent")) }
+
+  /// The languages of `Accept-Language` in lower case, the most wanted first; those refused (q=0) left out.
+  fn accept_languages(view self) -> List<String> { return ranked(self.header_all("accept-language")) }
+
+  /// The one of `offered` the visitor wants most, as `accept_languages.best_match`: "es" asked for matches an
+  /// offered "es-AR" and the other way round, an exact name first. None when nothing matches.
+  fn best_language(view self, offered: view List<String>) -> Option<String> {
+    let wanted = self.accept_languages()
+    for i in 0..wanted.len() {
+      let asked = wanted.at(i).clone()
+      if asked.eq("*") && !offered.is_empty() { return Some(offered.at(0).clone()) }
+      for k in 0..offered.len() { if offered.at(k).to_lower().eq(asked) { return Some(offered.at(k).clone()) } }
+      let language = primary(asked)
+      for k in 0..offered.len() { if primary(offered.at(k).to_lower()).eq(language) { return Some(offered.at(k).clone()) } }
+    }
+    return None
+  }
+
+  /// `response.add_etag()` and `make_conditional(request)`: a 200 answer to a GET or HEAD gets an `ETag` of its
+  /// body unless it has one, and becomes an empty 304 when the request's `If-None-Match` holds it.
+  fn make_conditional(view self, answer: mut Response) {
+    if !(self.method.eq("GET") || self.method.eq("HEAD")) || answer.status != 200 { return }
+    var tag = String.new()
+    for i in 0..answer.headers.len() {
+      if answer.headers.at(i).0.to_lower().eq("etag") { tag = answer.headers.at(i).1.clone() }
+    }
+    if tag.is_empty() {
+      if answer.body.is_empty() { return }
+      tag = "\"{hash.sha256(answer.body).slice(0, 32)}\""
+      server.add_header(answer, "ETag", tag)
+    }
+    if !listed_tag(self.header_all("if-none-match"), tag) { return }
+    answer.status = 304
+    answer.body = String.new()
+    var kept = List<(String, String)>.new()
+    for i in 0..answer.headers.len() {
+      let name = answer.headers.at(i).0.to_lower()
+      if !name.eq("content-type") && !name.eq("content-length") { kept.push(answer.headers.at(i).clone()) }
+    }
+    answer.headers = move kept
   }
 
   /// Like `set_cookie` for any text, readable by the visitor but not forgeable: it is signed with the secret
