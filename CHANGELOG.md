@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.7.0
+
 - Requests: `c.args_list`, `c.form_list`, `c.value`, `c.query_string`, `c.full_path`, `c.url`, `c.base_url`,
   `c.basic_auth` and `c.bearer_token`.
 - Fixed: whatever a template did not understand drew nothing or something else without any error, such as
