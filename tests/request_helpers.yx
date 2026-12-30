@@ -1,0 +1,48 @@
+// Repeated parameters, the address of the request and the Authorization header.
+import std.json
+import testing
+import yoke
+
+struct Site {}
+
+fn show(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let args = c.args_list("a").join(",")
+  let fields = c.form_list("a").join(",")
+  let value = match c.value("b") { Some(found) => { move found } None => { String.from("-") } }
+  return Ok(yoke.text("{args}|{fields}|{value}|{c.query_string()}|{c.full_path()}|{c.url()?}|{c.base_url()?}"))
+}
+
+fn who(_site: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let user = match c.basic_auth() { Some(found) => { "{found.0}/{found.1}" } None => { String.from("-") } }
+  let token = match c.bearer_token() { Some(found) => { move found } None => { String.from("-") } }
+  return Ok(yoke.text("{user} {token}"))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.route("GET,POST", "/show", "show", show)
+    app.get("/who", "who", who)
+  }
+}
+
+fn headers(name: view String, value: view String) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  out.push((name.clone(), value.clone()))
+  return move out
+}
+
+test "repeated parameters and the address of the request" {
+  var client = testing.client(Site {}, yoke.configure("a secret only for the tests, 32 bytes"))
+  let answer = client.request_with("POST", "/show?a=1&a=2&b=%20x", headers("Host", "example.com"), "application/x-www-form-urlencoded", "a=3&a=4&b=y")
+  assert_eq(answer.body, "1,2|3,4| x|a=1&a=2&b=%20x|/show?a=1&a=2&b=%20x|http://example.com/show?a=1&a=2&b=%20x|http://example.com/show")
+  let bad = client.request_with("GET", "/show", headers("Host", "evil/path"), "", "")
+  assert_eq(bad.status, 400)
+}
+
+test "the Authorization header" {
+  var client = testing.client(Site {}, yoke.configure("a secret only for the tests, 32 bytes"))
+  assert_eq(client.request_with("GET", "/who", headers("Authorization", "Basic YWRhOnNlOmNyZXQ="), "", "").body, "ada/se:cret -")
+  assert_eq(client.request_with("GET", "/who", headers("Authorization", "bearer  abc.def "), "", "").body, "- abc.def")
+  assert_eq(client.request_with("GET", "/who", headers("Authorization", "Basic !!"), "", "").body, "- -")
+  assert_eq(client.get("/who").body, "- -")
+}

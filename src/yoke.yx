@@ -1168,6 +1168,8 @@ pub struct Context {
   body: String,
   /// the query parameters
   args: List < (String, String) >,
+  /// the query as it came, without the `?`
+  query: String,
   /// the fields of a posted form
   fields: List < (String, String) >,
   files: List<server.Part>,
@@ -1210,6 +1212,36 @@ fn first(pairs: view List < (String, String) >, name: view String) -> Option<Str
     if pairs.at(i).0.eq(name) { return Some(pairs.at(i).1.clone()) }
   }
   return None
+}
+
+fn all_of(pairs: view List < (String, String) >, name: view String) -> List<String> {
+  var out = List<String>.new()
+  for i in 0..pairs.len() {
+    if pairs.at(i).0.eq(name) { out.push(pairs.at(i).1.clone()) }
+  }
+  return move out
+}
+
+// a host that can stand in an address
+fn check_host(host: view String) -> Result<Bool, Abort> {
+  for i in 0..host.len() {
+    let b = host.byte(i)
+    if b <= 32 || b == 47 || b == 92 || b == 64 || b == 63 || b == 35 || b == 127 { return Err(abort_with(400, "invalid host")) }
+  }
+  if host.is_empty() { return Err(abort_with(400, "the request has no host")) }
+  return Ok(true)
+}
+
+// what follows the scheme `wanted` of an Authorization header
+fn credentials(line: view String, wanted: view String) -> Option<String> {
+  let space = line.find(" ")
+  if space < 0 { return None }
+  let kind = String.from(line.slice(0, space))
+  if !kind.to_lower().eq(wanted) { return None }
+  let rest = line.slice(space + 1, line.len())
+  let value = String.from(rest.trim())
+  if value.is_empty() { return None }
+  return Some(move value)
 }
 
 fn or_empty(found: Option<String>) -> String {
@@ -1284,11 +1316,7 @@ impl Context {
     // (only such a rule: a `<path:..>` value may also begin a path with "//", which stays on this host)
     if self.names_host(endpoint) { return Ok("{self.scheme()}:{path}") }
     let host = self.host()
-    for i in 0..host.len() {
-      let b = host.byte(i)
-      if b <= 32 || b == 47 || b == 92 || b == 64 || b == 63 || b == 35 || b == 127 { return Err(abort_with(400, "invalid host")) }
-    }
-    if host.is_empty() { return Err(abort_with(400, "the request has no host")) }
+    check_host(host)?
     return Ok("{self.scheme()}://{host}{path}")
   }
 
@@ -1307,6 +1335,59 @@ impl Context {
 
   /// A query parameter.
   fn arg(view self, name: view String) -> Option<String> { return first(self.args, name) }
+
+  /// Every value of a query parameter given more than once, as Flask's `args.getlist`.
+  fn args_list(view self, name: view String) -> List<String> { return all_of(self.args, name) }
+
+  /// Every value of a field of the posted form (checkboxes, a multiple select).
+  fn form_list(view self, name: view String) -> List<String> { return all_of(self.fields, name) }
+
+  /// A query parameter, or else a field of the posted form.
+  fn value(view self, name: view String) -> Option<String> {
+    match first(self.args, name) {
+      Some(found) => { return Some(move found) }
+      None => { return first(self.fields, name) }
+    }
+  }
+
+  /// The query as it came, without the `?`; "" without one.
+  fn query_string(view self) -> String { return self.query.clone() }
+
+  /// The path with its query: what to send a visitor back to.
+  fn full_path(view self) -> String {
+    if self.query.is_empty() { return self.path.clone() }
+    return "{self.path}?{self.query}"
+  }
+
+  /// The address of this request without its query. The host comes from the request, as for `external_url`.
+  fn base_url(view self) -> Result<String, Abort> {
+    let host = self.host()
+    check_host(host)?
+    return Ok("{self.scheme()}://{host}{self.path}")
+  }
+
+  /// The whole address of this request.
+  fn url(view self) -> Result<String, Abort> {
+    let base = self.base_url()?
+    if self.query.is_empty() { return Ok(move base) }
+    return Ok("{base}?{self.query}")
+  }
+
+  /// The user and password of `Authorization: Basic`, None without a well formed one.
+  fn basic_auth(view self) -> Option<(String, String)> {
+    let given = credentials(or_empty(self.header("authorization")), "basic")?
+    let text = match base64.decode(given) {
+      Ok(found) => { move found }
+      Err(_) => { return None }
+    }
+    if !io.valid_utf8(text) { return None }
+    let colon = text.find(":")
+    if colon < 0 { return None }
+    return Some((String.from(text.slice(0, colon)), String.from(text.slice(colon + 1, text.len()))))
+  }
+
+  /// The token of `Authorization: Bearer`.
+  fn bearer_token(view self) -> Option<String> { return credentials(or_empty(self.header("authorization")), "bearer") }
 
   /// A field of the posted form, "" when it is not there.
   fn form(view self, name: view String) -> String { return or_empty(first(self.fields, name)) }
@@ -2094,6 +2175,7 @@ impl < S: Application > Core<S> {
       endpoint: String.new(),
       headers: move headers,
       body: req.body.clone(),
+      query: req.query.clone(),
       args: move args,
       fields: move fields,
       files: move files,

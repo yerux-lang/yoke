@@ -39,6 +39,9 @@ Current version: **1.5.0** ([changes](CHANGELOG.md)).
 | `app.logger` | `c.info(msg)` and the like; `app.log_sink(fn)`; `cfg.log_level`, `cfg.access_log` |
 | `Blueprint`, `url_prefix` | `app.register_blueprint("/auth", "auth", auth.register_routes)` |
 | `request.args` / `form` / `files` / `get_json()` | `c.arg(n)` / `c.form(n)` / `c.files` / `c.json_body()?` |
+| `args.getlist` / `form.getlist` / `values` | `c.args_list(n)` / `c.form_list(n)` / `c.value(n)` |
+| `request.url` / `base_url` / `full_path` / `query_string` | `c.url()?` / `c.base_url()?` / `c.full_path()` / `c.query_string()` |
+| `request.authorization` | `c.basic_auth()` / `c.bearer_token()` |
 | `request.headers` / `cookies` | `c.header(n)` / `c.cookie(n)` |
 | `session[k]` | `c.session_get` / `session_set` / `session_pop` / `session_clear` (signed cookie) |
 | `response.set_cookie`, `delete_cookie` | `c.set_cookie(n, v, max_age_s)`, `c.delete_cookie(n)` |

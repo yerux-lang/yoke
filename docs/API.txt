@@ -87,6 +87,10 @@ yoke: Config.fn get(view self, name: view String) -> Option<String>
 yoke: Config.fn set(mut self, name: view String, value: view String)
 yoke: Context.fn after_this_request(mut self, change: fn(mut Response))
 yoke: Context.fn arg(view self, name: view String) -> Option<String>
+yoke: Context.fn args_list(view self, name: view String) -> List<String>
+yoke: Context.fn base_url(view self) -> Result<String, Abort>
+yoke: Context.fn basic_auth(view self) -> Option<(String, String)>
+yoke: Context.fn bearer_token(view self) -> Option<String>
 yoke: Context.fn blueprint(view self) -> String
 yoke: Context.fn cookie(view self, name: view String) -> Option<String>
 yoke: Context.fn csrf_token(mut self) -> Result<String, Abort>
@@ -99,6 +103,8 @@ yoke: Context.fn external_url(view self, endpoint: view String, params: view Lis
 yoke: Context.fn flash(mut self, message: view String)
 yoke: Context.fn flash_as(mut self, category: view String, message: view String)
 yoke: Context.fn form(view self, name: view String) -> String
+yoke: Context.fn form_list(view self, name: view String) -> List<String>
+yoke: Context.fn full_path(view self) -> String
 yoke: Context.fn g(view self, name: view String) -> Option<json.Value>
 yoke: Context.fn header(view self, name: view String) -> Option<String>
 yoke: Context.fn header_all(view self, name: view String) -> String
@@ -107,6 +113,7 @@ yoke: Context.fn info(mut self, message: view String)
 yoke: Context.fn is_json(view self) -> Bool
 yoke: Context.fn json_body(view self) -> Result<json.Value, Abort>
 yoke: Context.fn log_at(mut self, level: view String, message: view String)
+yoke: Context.fn query_string(view self) -> String
 yoke: Context.fn redirect_to(view self, endpoint: view String) -> Result<Response, Abort>
 yoke: Context.fn remote_addr(view self) -> String
 yoke: Context.fn render(mut self, name: view String, data: json.Value) -> Result<Response, Abort>
@@ -126,9 +133,11 @@ yoke: Context.fn set_signed_cookie(mut self, name: view String, value: view Stri
 yoke: Context.fn setting(view self, name: view String) -> Option<String>
 yoke: Context.fn signed_cookie(view self, name: view String) -> Option<String>
 yoke: Context.fn start_stream(view self, out: mut server.Stream, status: Int, content_type: view String) -> Bool
+yoke: Context.fn url(view self) -> Result<String, Abort>
 yoke: Context.fn url_for(view self, endpoint: view String) -> Result<String, Abort>
 yoke: Context.fn url_params(view self, endpoint: view String, params: view List < (String, String) >) -> Result<String, Abort>
 yoke: Context.fn url_with(view self, endpoint: view String, name: view String, value: view String) -> Result<String, Abort>
+yoke: Context.fn value(view self, name: view String) -> Option<String>
 yoke: Context.fn view_arg(view self, name: view String) -> String
 yoke: Context.fn view_int(view self, name: view String) -> Int
 yoke: Context.fn wants_json(view self) -> Bool
