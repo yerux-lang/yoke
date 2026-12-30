@@ -17,6 +17,7 @@ Use Yerux 3.11.0 or newer (streaming routes need `Stream.add_header` of `std.htt
 | 1.3.0 | needs Yerux 3.11.0; streams send the security headers with a plain `out.start` too | replace a default with `out.add_header` and `c.start_stream` |
 | 1.4.0 | secret key rotation, several proxies, domain and SameSite of the session cookie | nothing |
 | 1.5.0 | templates call functions and tests of the application | nothing |
+| 1.6.0 | many more template tags and filters; comparisons with decimals give the right branch | nothing |
 
 If your application uses Yurt's engine through `yoke_sql`, read
 [Yurt's migration guide](https://github.com/yerux-lang/yurt/blob/main/docs/MIGRATION.md): `db.open` refuses a
