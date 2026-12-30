@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed: templates read a decimal literal such as `1.5` as a missing name, compared a decimal with a number as
+  texts (`2.5 > 10` was true) and joined `price + 1` into `2.51`, without any error.
+- Templates: decimals in comparisons and arithmetic, and `/`.
+- Templates: filters `map`, `select`, `reject`, `selectattr`, `rejectattr`, `groupby`, `batch`, `slice`,
+  `unique`, `list`, `items`, `dictsort`, `sort(attribute=, reverse=)`, `round`, `float`, `count`, `wordcount`,
+  `filesizeformat` and `indent`; tests `eq`, `equalto`, `ne`, `gt`, `lt` and `in`.
+
 - Fixed: templates drew something else than written, without any error: `{{ 'a' if x else 'b' }}` drew
   `true`, `a ~ b` drew its own source, and `xs[0]`, `range()` and `for x in xs if ..` drew nothing.
 - Templates: `value if condition else other`, `~`, indexes `xs[0]` and `rows[n].name`, list literals,

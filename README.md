@@ -98,7 +98,9 @@ take a quoted name or a variable. `{%-`, `-%}`, `{{-` and `-}}` trim the blank s
 Expressions have `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not`, `and`, `or`. Filters can be chained:
 `upper`, `lower`, `capitalize`, `title`, `trim`, `length`, `first`, `last`, `reverse`, `join(', ')`,
 `default('-')` (for a missing value), `replace('a', 'b')`, `truncate(80)`, `urlencode`, `striptags`, `int`, `abs`, `string`,
-`sort`, `sum`, `min`, `max`, `tojson` (safe inside a `<script>`: write `{{ v|tojson|safe }}`), `safe` and `e`. Every value is escaped unless the expression ends in
+`sort(attribute='age', reverse=true)`, `sum`, `min`, `max`, `map`, `select`, `reject`,
+`selectattr('active')`, `rejectattr`, `groupby('team')`, `batch(3)`, `slice(3)`, `unique`, `list`, `items`,
+`dictsort`, `round(2)`, `float`, `count`, `wordcount`, `filesizeformat`, `indent(4)`, `tojson` (safe inside a `<script>`: write `{{ v|tojson|safe }}`), `safe` and `e`. Every value is escaped unless the expression ends in
 `|safe`. Macros take positional and named arguments with defaults, and come from the same template,
 `{% import 'ui.html' as ui %}` or `{% from 'ui.html' import field %}`; they see the page data and their
 parameters. A call stands alone in `{{ }}`. `{% call box('Title') %} body {% endcall %}` gives the body to the

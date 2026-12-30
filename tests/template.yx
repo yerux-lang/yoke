@@ -319,3 +319,61 @@ test "a filter block transforms what it drew, and nothing can bring markup in" {
   draws("{{% filter trim|title %}}  ada {{% endfilter %}}", "Ada")
   assert(drawn("{{% filter replace('x', html) %}}x{{% endfilter %}}").starts_with("error: "))
 }
+
+// Filters over lists and objects, numbers and texts.
+fn filtered_by(source: view String) -> String {
+  var all = template.templates()
+  all.add("page", source)
+  let data = "{{\"xs\":[3,1,2,3],\"e\":[],\"users\":[{{\"name\":\"ada\",\"age\":36,\"on\":true,\"team\":\"b\"}},{{\"name\":\"bob\",\"age\":7,\"on\":false,\"team\":\"a\"}},{{\"name\":\"cy\",\"age\":50,\"on\":true,\"team\":\"b\"}}],\"d\":{{\"b\":2,\"a\":1}},\"x\":2.5,\"neg\":-2.5,\"t\":\"one two  three\",\"lines\":\"a\\nb\"}}"
+  match template.render(all, "page", json.parse(data).unwrap(), List<template.Link>.new()) {
+    Ok(text) => { return text }
+    Err(problem) => { return "error: {problem}" }
+  }
+}
+
+fn gives(source: view String, wanted: view String) {
+  let made = filtered_by(source)
+  if !made.eq(wanted) {
+    print("{source}: got {made}")
+    assert(false)
+  }
+}
+
+test "map, select and reject work over lists" {
+  gives("{{{{ users|map(attribute='name')|join(',') }}}}", "ada,bob,cy")
+  gives("{{{{ users|map(attribute='no', default='-')|join }}}}", "---")
+  gives("{{{{ users|map(attribute='name')|map('upper')|join(' ') }}}}", "ADA BOB CY")
+  gives("{{{{ users|selectattr('on')|map(attribute='name')|join(',') }}}}", "ada,cy")
+  gives("{{{{ users|rejectattr('on')|map(attribute='name')|join(',') }}}}", "bob")
+  gives("{{{{ users|selectattr('age', 'gt', 10)|length }}}}", "2")
+  gives("{{{{ users|selectattr('team', 'equalto', 'a')|map(attribute='name')|join }}}}", "bob")
+  gives("{{{{ xs|select('odd')|join }}}} {{{{ xs|reject('odd')|join }}}} {{{{ xs|select('in', [1, 2])|join }}}}", "313 2 12")
+  gives("{{% if 2 is in(xs) %}}y{{% endif %}}{{% if 2 is eq(2) %}}y{{% endif %}}", "yy")
+  assert(filtered_by("{{{{ xs|select('prime') }}}}").starts_with("error: "))
+}
+
+test "lists are sorted, grouped, cut and counted" {
+  gives("{{{{ users|sort(attribute='age')|map(attribute='name')|join(',') }}}}", "bob,ada,cy")
+  gives("{{{{ xs|sort|join }}}} {{{{ xs|sort(reverse=true)|join }}}}", "1233 3321")
+  gives("{{% for g in users|groupby('team') %}}{{{{ g.grouper }}}}:{{{{ g.list|map(attribute='name')|join('+') }}}};{{% endfor %}}", "a:bob;b:ada+cy;")
+  gives("{{% for row in xs|batch(3, 0) %}}{{{{ row|join }}}};{{% endfor %}}", "312;300;")
+  gives("{{% for col in xs|slice(3) %}}{{{{ col|join }}}};{{% endfor %}}", "31;2;3;")
+  gives("{{{{ xs|unique|join }}}} {{{{ xs|count }}}} {{{{ 'ab'|list|length }}}}", "312 4 2")
+  gives("{{% for p in d|dictsort %}}{{{{ p[0] }}}}{{{{ p[1] }}}}{{% endfor %}} {{% for p in d|items %}}{{{{ p[0] }}}}{{% endfor %}}", "a1b2 ba")
+  gives("{{{{ e|map(attribute='a')|join }}}}{{{{ missing|unique|length }}}}", "0")
+  assert(filtered_by("{{{{ xs|batch(0) }}}}").starts_with("error: "))
+}
+
+test "numbers and texts are rounded, counted and indented" {
+  gives("{{{{ x|round }}}} {{{{ neg|round }}}} {{{{ x|round(0, 'floor') }}}} {{{{ 2.345|float|round(1) }}}}", "3.0 -3.0 2.0 2.3")
+  gives("{{{{ '7'|float }}}} {{{{ t|wordcount }}}}", "7.0 3")
+  gives("{{{{ 999|filesizeformat }}}} {{{{ 1500|filesizeformat }}}} {{{{ 1048576|filesizeformat(true) }}}}", "999 Bytes 1.5 kB 1.0 MiB")
+  gives("{{{{ lines|indent(2) }}}}", "a\n  b")
+}
+
+test "decimals are numbers, not names or texts" {
+  gives("{{% if x > 10 %}}big{{% else %}}small{{% endif %}} {{% if x < 10 %}}y{{% endif %}} {{% if x > 1.5 %}}y{{% endif %}}", "small y y")
+  gives("{{{{ x + 1 }}}} {{{{ x * 2 }}}} {{{{ 1.5 - 1 }}}} {{{{ 7 / 2 }}}} {{{{ 7 // 2 }}}}", "3.5 5.0 0.5 3.5 3")
+  assert(filtered_by("{{{{ 1 / 0 }}}}").starts_with("error: "))
+  assert(filtered_by("{{{{ x // 1 }}}}").starts_with("error: "))
+}

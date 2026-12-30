@@ -7,6 +7,7 @@
 //   {% for x in xs if x > 1 %} .. {{ loop.cycle('a', 'b') }} {{ loop.previtem }} .. {% endfor %}
 //   {% with total=order.total %} .. {% endwith %}   {% raw %} {{ as it is }} {% endraw %}
 //   {% filter upper %} .. {% endfilter %}
+//   {{ users|selectattr('active')|map(attribute='name')|join(', ') }}   {% for g in rows|groupby('kind') %}
 //   {% extends 'base.html' %}   {% block content %} .. {{ super() }} .. {% endblock %}   {% include 'nav.html' %}
 //   {% macro field(name, kind='text') %} .. {% endmacro %}   {{ field('title') }}
 //   {% call box('Title') %} body {% endcall %}   with `{{ caller() }}` in the macro `box`
@@ -723,6 +724,12 @@ fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
   if e.len() >= 2 && (e.byte(0) == 34 || e.byte(0) == 39) { return Ok(string_value(unquote(e))) }
   var number = 0
   if e.parse_int(number) { return Ok(json.Value.Int(number)) }
+  if decimal_literal(e) {
+    match text.parse_float(e) {
+      Ok(found) => { return Ok(json.Value.Float(found)) }
+      Err(problem) => { return Err("`{e}`: {problem}") }
+    }
+  }
   if e.eq("true") || e.eq("True") { return Ok(json.Value.Bool(true)) }
   if e.eq("false") || e.eq("False") { return Ok(json.Value.Bool(false)) }
   if e.eq("none") || e.eq("None") { return Ok(json.Value.Null) }
@@ -760,6 +767,17 @@ fn counted(arguments: view List<json.Value>) -> Result<json.Value, String> {
     n = n + step
   }
   return Ok(json.Value.Arr(move out))
+}
+
+// `-12.50`: digits, a point and digits
+fn decimal_literal(e: view String) -> Bool {
+  var points = 0
+  var digits = 0
+  for i in 0..e.len() {
+    let b = e.byte(i)
+    if b >= 48 && b <= 57 { digits = digits + 1 } else if b == 46 && digits > 0 && i + 1 < e.len() { points = points + 1 } else if !(b == 45 && i == 0) { return false }
+  }
+  return points == 1
 }
 
 fn evaluated(env: view Scope, list: view String) -> Result<List<json.Value>, String> {
@@ -802,34 +820,80 @@ fn tested(env: view Scope, subject: view String, predicate: view String) -> Resu
     answer = found == name.eq("defined")
   } else {
     let value = evaluate(env, subject)?
-    if name.eq("none") {
-      match value { Null => { answer = true } _ => {} }
-    } else if name.eq("string") {
-      match value { Str(_) => { answer = true } _ => {} }
-    } else if name.eq("number") {
-      match value { Int(_) => { answer = true } Float(_) => { answer = true } _ => {} }
-    } else if name.eq("mapping") {
-      match value { Obj(_) => { answer = true } _ => {} }
-    } else if name.eq("sequence") {
-      match value { Arr(_) => { answer = true } Str(_) => { answer = true } Obj(_) => { answer = true } _ => {} }
-    } else if name.eq("true") || name.eq("false") {
-      match value { Bool(b) => { answer = b == name.eq("true") } _ => {} }
-    } else if name.eq("even") || name.eq("odd") || name.eq("divisibleby") {
-      let number = match json.as_int(value) { Some(n) => { n } None => { return Err("`{subject} is {name}` needs a number") } }
-      var by = 2
-      if name.eq("divisibleby") {
-        let given = evaluate(env, argument)?
-        match json.as_int(given) {
-          Some(n) => { by = n }
-          None => { return Err("divisibleby takes a number") }
-        }
-        if by == 0 { return Err("divisibleby(0)") }
-      }
-      let even = number % by == 0
-      answer = if name.eq("odd") { !even } else { even }
-    } else { return Err("unknown test `{name}`") }
+    answer = holds(env, value, name, evaluated(env, argument)?)?
   }
   return Ok(json.Value.Bool(answer != negated))
+}
+
+// whether `value` passes the test `name`, of the application's or built in
+fn holds(env: view Scope, value: view json.Value, name: view String, arguments: view List<json.Value>) -> Result<Bool, String> {
+  let own = env.filters.test_of(name)
+  if own >= 0 { return Ok(env.filters.tests.at(own)(value, arguments)) }
+  var answer = false
+  if name.eq("defined") || name.eq("undefined") {
+    answer = name.eq("defined")
+    match value { Null => { answer = !answer } _ => {} }
+  } else if name.eq("none") {
+    match value { Null => { answer = true } _ => {} }
+  } else if name.eq("string") {
+    match value { Str(_) => { answer = true } _ => {} }
+  } else if name.eq("number") {
+    match value { Int(_) => { answer = true } Float(_) => { answer = true } _ => {} }
+  } else if name.eq("mapping") {
+    match value { Obj(_) => { answer = true } _ => {} }
+  } else if name.eq("sequence") {
+    match value { Arr(_) => { answer = true } Str(_) => { answer = true } Obj(_) => { answer = true } _ => {} }
+  } else if name.eq("true") || name.eq("false") {
+    match value { Bool(b) => { answer = b == name.eq("true") } _ => {} }
+  } else if name.eq("even") || name.eq("odd") || name.eq("divisibleby") {
+    let number = match json.as_int(value) { Some(n) => { n } None => { return Err("`{name}` needs a number") } }
+    var by = 2
+    if name.eq("divisibleby") {
+      if arguments.len() != 1 { return Err("divisibleby takes a number") }
+      match json.as_int(arguments.at(0)) {
+        Some(n) => { by = n }
+        None => { return Err("divisibleby takes a number") }
+      }
+      if by == 0 { return Err("divisibleby(0)") }
+    }
+    let even = number % by == 0
+    answer = if name.eq("odd") { !even } else { even }
+  } else if name.eq("eq") || name.eq("equalto") || name.eq("ne") || name.eq("in") || name.eq("gt") || name.eq("lt") {
+    if arguments.len() != 1 { return Err("the test `{name}` takes a value") }
+    let other = arguments.at(0)
+    if name.eq("in") {
+      answer = contains(other, value)
+    } else if name.eq("gt") || name.eq("lt") {
+      let order = ordering(value, other)
+      answer = if name.eq("gt") { order > 0 } else { order < 0 }
+    } else {
+      let same = json.to_string(value).eq(json.to_string(other))
+      answer = if name.eq("ne") { !same } else { same }
+    }
+  } else { return Err("unknown test `{name}`") }
+  return Ok(answer)
+}
+
+// -1, 0 or 1: numbers as numbers, anything else as texts
+fn ordering(left: view json.Value, right: view json.Value) -> Int {
+  match json.as_float(left) {
+    Some(a) => {
+      match json.as_float(right) {
+        Some(b) => {
+          if a < b { return -1 }
+          if a > b { return 1 }
+          return 0
+        }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  let a = shown(left)
+  let order = a.cmp(shown(right))
+  if order < 0 { return -1 }
+  if order > 0 { return 1 }
+  return 0
 }
 
 // whether an expression is a plain name such as `post.title`, not a literal
@@ -898,10 +962,12 @@ fn arithmetic(env: view Scope, e: view String) -> Result<Option<json.Value>, Str
     if plus > minus { sign = String.from("+") at = plus } else { sign = String.from("-") at = minus }
   } else {
     let times = outside_last(e, " * ")
+    let exact = outside_last(e, " / ")
     let divide = outside_last(e, " // ")
     let rest = outside_last(e, " % ")
     var best = times
     sign = String.from("*")
+    if exact > best { best = exact sign = String.from("/") }
     if divide > best { best = divide sign = String.from("//") }
     if rest > best { best = rest sign = String.from("%") }
     at = best
@@ -909,6 +975,25 @@ fn arithmetic(env: view Scope, e: view String) -> Result<Option<json.Value>, Str
   if at < 0 { return Ok(Option<json.Value>.None) }
   let left = evaluate(env, trimmed(e, 0, at))?
   let right = evaluate(env, trimmed(e, at + sign.len() + 2, e.len()))?
+  if sign.eq("/") || json.as_int(left).is_none() || json.as_int(right).is_none() {
+    // decimals, and every `/`
+    match json.as_float(left) {
+      Some(a) => {
+        match json.as_float(right) {
+          Some(b) => {
+            if sign.eq("+") { return Ok(Some(json.Value.Float(a + b))) }
+            if sign.eq("-") { return Ok(Some(json.Value.Float(a - b))) }
+            if sign.eq("*") { return Ok(Some(json.Value.Float(a * b))) }
+            if b == 0.0 { return Err("`{e}` divides by zero") }
+            if sign.eq("/") { return Ok(Some(json.Value.Float(a / b))) }
+            return Err("`{e}`: `{sign}` takes whole numbers")
+          }
+          None => {}
+        }
+      }
+      None => {}
+    }
+  }
   match json.as_int(left) {
     Some(a) => {
       match json.as_int(right) {
@@ -953,17 +1038,25 @@ fn comparison(env: view Scope, e: view String) -> Result<Option<Bool>, String> {
   let left = evaluate(env, trimmed(e, 0, at))?
   let right = evaluate(env, trimmed(e, at + width, e.len()))?
   var order = 0
-  match json.as_int(left) {
-    Some(a) => {
-      match json.as_int(right) {
-        Some(b) => { if a < b { order = -1 } else if a > b { order = 1 } }
-        None => { return Err("`{e}` compares a number with something else") }
+  let whole = json.as_int(left)
+  let other = json.as_int(right)
+  if whole.is_some() && other.is_some() {
+    let a = whole.unwrap_or(0)
+    let b = other.unwrap_or(0)
+    if a < b { order = -1 } else if a > b { order = 1 }
+  } else {
+    match json.as_float(left) {
+      Some(a) => {
+        match json.as_float(right) {
+          Some(b) => { if a < b { order = -1 } else if a > b { order = 1 } }
+          None => { return Err("`{e}` compares a number with something else") }
+        }
       }
-    }
-    None => {
-      let a = shown(left)
-      let b = shown(right)
-      order = a.cmp(b)
+      None => {
+        let a = shown(left)
+        let b = shown(right)
+        order = a.cmp(b)
+      }
     }
   }
   if equal && order == 0 { return Ok(Some(true)) }
@@ -1036,14 +1129,366 @@ fn filtered(env: view Scope, base: view String, chain: view String) -> Result<js
         pair.push(evaluate(env, trimmed(inside, 0, comma))?)
         pair.push(evaluate(env, trimmed(inside, comma + 1, inside.len()))?)
         argument = json.Value.Arr(move pair)
-      } else if !inside.is_empty() { argument = evaluate(env, inside)? }
+      } else if !inside.is_empty() && !(takes_list(name) && env.filters.find(name) < 0) { argument = evaluate(env, inside)? }
     }
     let own = env.filters.find(name)
-    if own >= 0 {
+    if own < 0 && takes_list(name) {
+      var inside = String.new()
+      if open >= 0 { inside = trimmed(call, open + 1, call.len() - 1) }
+      value = collected(env, name, value, inside)?
+    } else if own >= 0 {
       value = json.Value.Str(env.filters.run.at(own)(shown(value), shown(argument)))
     } else { value = apply(name, value, argument)? }
   }
   return Ok(move value)
+}
+
+fn takes_list(name: view String) -> Bool {
+  let names = ["map", "select", "reject", "selectattr", "rejectattr", "groupby", "batch", "slice", "round", "sort", "dictsort", "indent"]
+  for i in 0..names.len() {
+    if name.eq(String.from(names[i])) { return true }
+  }
+  return false
+}
+
+// the values of positional arguments, and the named ones
+struct Given { plain: List<json.Value>, names: List<String>, named: List<json.Value> }
+
+fn given_arguments(env: view Scope, inside: view String) -> Result<Given, String> {
+  var out = Given { plain: List<json.Value>.new(), names: List<String>.new(), named: List<json.Value>.new() }
+  let parts = comma_parts_outside(inside)
+  for i in 0..parts.len() {
+    let part = parts.at(i).clone()
+    let equals = outside(part, "=")
+    if equals > 0 && is_word(trimmed(part, 0, equals)) && !(equals + 1 < part.len() && part.byte(equals + 1) == 61) {
+      out.names.push(trimmed(part, 0, equals))
+      out.named.push(evaluate(env, trimmed(part, equals + 1, part.len()))?)
+    } else {
+      out.plain.push(evaluate(env, part)?)
+    }
+  }
+  return Ok(move out)
+}
+
+fn is_word(text: view String) -> Bool {
+  if text.is_empty() { return false }
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || (b >= 48 && b <= 57)) { return false }
+  }
+  return true
+}
+
+fn named_argument(given: view Given, name: view String) -> Option<json.Value> {
+  for i in 0..given.names.len() {
+    if given.names.at(i).eq(name) { return Some(given.named.at(i).clone()) }
+  }
+  return None
+}
+
+// `item.a.b` of the dotted path "a.b"
+fn attribute_of(item: view json.Value, dotted: view String) -> json.Value {
+  var value = item.clone()
+  let steps = dotted.split(".")
+  for i in 0..steps.len() {
+    let step = String.from(steps.at(i))
+    var position = 0
+    var key = json.Value.Null
+    if step.parse_int(position) { key = json.Value.Int(position) } else { key = json.Value.Str(step.clone()) }
+    match member_of(value, key) {
+      Some(found) => { value = found.clone() }
+      None => { return json.Value.Null }
+    }
+  }
+  return value.clone()
+}
+
+// the positions of `keys` in order; equal keys stay in the order they came in
+fn sorted_positions(keys: view List<json.Value>, backwards: Bool) -> List<Int> {
+  var order = List<Int>.new()
+  for i in 0..keys.len() { order.push(i) }
+  var spare = order.clone()
+  var width = 1
+  while width < order.len() {
+    var low = 0
+    while low < order.len() {
+      var middle = low + width
+      if middle > order.len() { middle = order.len() }
+      var high = low + 2 * width
+      if high > order.len() { high = order.len() }
+      var left = low
+      var right = middle
+      for at in low..high {
+        var take_left = right >= high
+        if !take_left && left < middle {
+          var found = ordering(keys.at(order.at(left)), keys.at(order.at(right)))
+          if backwards { found = 0 - found }
+          take_left = found <= 0
+        }
+        if take_left {
+          spare.set(at, order.at(left))
+          left = left + 1
+        } else {
+          spare.set(at, order.at(right))
+          right = right + 1
+        }
+      }
+      low = high
+    }
+    order = spare.clone()
+    width = width * 2
+  }
+  return move order
+}
+
+// `map`, `select`, `reject`, `selectattr`, `rejectattr`, `groupby`, `batch`, `slice`, `round`, `sort`,
+// `dictsort` and `indent`
+fn collected(env: view Scope, name: view String, value: view json.Value, inside: view String) -> Result<json.Value, String> {
+  let given = given_arguments(env, inside)?
+  if name.eq("round") {
+    var places = 0
+    if given.plain.len() > 0 { places = json.as_int(given.plain.at(0)).unwrap_or(0) }
+    var method = String.from("common")
+    if given.plain.len() > 1 { method = shown(given.plain.at(1)) }
+    match named_argument(given, "method") {
+      Some(found) => { method = shown(found) }
+      None => {}
+    }
+    if places < 0 || places > 12 { return Err("round keeps 0 to 12 decimals") }
+    if !(method.eq("common") || method.eq("floor") || method.eq("ceil")) { return Err("round takes common, floor or ceil") }
+    match json.as_float(value) {
+      Some(x) => { return Ok(json.Value.Float(rounded(x, places, method))) }
+      None => { return Err("round needs a number") }
+    }
+  }
+  if name.eq("indent") {
+    var width = 4
+    if given.plain.len() > 0 { width = json.as_int(given.plain.at(0)).unwrap_or(4) }
+    if width < 0 || width > 200 { return Err("indent takes 0 to 200 spaces") }
+    var pad = String.new()
+    for i in 0..width { pad.push_str(" ") }
+    let text = shown(value)
+    let lines = text.split("\n")
+    var out = String.new()
+    for i in 0..lines.len() {
+      if i > 0 {
+        out.push_str("\n")
+        if !lines.at(i).is_empty() { out.push_str(pad) }
+      }
+      out.push_str(lines.at(i))
+    }
+    return Ok(json.Value.Str(move out))
+  }
+  if name.eq("dictsort") {
+    var keys = List<json.Value>.new()
+    var values = List<json.Value>.new()
+    match value {
+      Obj(members) => {
+        for i in 0..members.len() {
+          keys.push(json.Value.Str(members.at(i).key.clone()))
+          values.push(members.at(i).value.clone())
+        }
+      }
+      _ => { return Err("dictsort needs an object") }
+    }
+    var order = sorted_positions(keys, false)
+    var out = List<json.Value>.new()
+    for i in 0..order.len() {
+      var pair = List<json.Value>.new()
+      pair.push(keys.at(order.at(i)).clone())
+      pair.push(values.at(order.at(i)).clone())
+      out.push(json.Value.Arr(move pair))
+    }
+    return Ok(json.Value.Arr(move out))
+  }
+  let items = items_of(value)
+  if name.eq("sort") {
+    var keys = List<json.Value>.new()
+    let by = named_argument(given, "attribute")
+    for i in 0..items.len() {
+      match by {
+        Some(found) => { keys.push(attribute_of(items.at(i), shown(found))) }
+        None => { keys.push(items.at(i).clone()) }
+      }
+    }
+    var backwards = false
+    if given.plain.len() > 0 { backwards = truthy(given.plain.at(0)) }
+    match named_argument(given, "reverse") {
+      Some(found) => { backwards = truthy(found) }
+      None => {}
+    }
+    let order = sorted_positions(keys, backwards)
+    var out = List<json.Value>.new()
+    for i in 0..order.len() { out.push(items.at(order.at(i)).clone()) }
+    return Ok(json.Value.Arr(move out))
+  }
+  if name.eq("batch") || name.eq("slice") {
+    var size = 0
+    if given.plain.len() > 0 { size = json.as_int(given.plain.at(0)).unwrap_or(0) }
+    if size < 1 || size > 100000 { return Err("{name} takes a size from 1 to 100000") }
+    var out = List<json.Value>.new()
+    if name.eq("batch") {
+      var group = List<json.Value>.new()
+      for i in 0..items.len() {
+        group.push(items.at(i).clone())
+        if group.len() == size {
+          out.push(json.Value.Arr(group.clone()))
+          group.clear()
+        }
+      }
+      if !group.is_empty() {
+        if given.plain.len() > 1 {
+          while group.len() < size { group.push(given.plain.at(1).clone()) }
+        }
+        out.push(json.Value.Arr(move group))
+      }
+    } else {
+      // `size` columns: the first ones take one item more when they do not divide evenly
+      let each = items.len() / size
+      let extra = items.len() % size
+      var at = 0
+      for column in 0..size {
+        var group = List<json.Value>.new()
+        var most = each
+        if column < extra { most = each + 1 }
+        for i in 0..most {
+          group.push(items.at(at).clone())
+          at = at + 1
+        }
+        if column >= extra && extra > 0 && given.plain.len() > 1 { group.push(given.plain.at(1).clone()) }
+        out.push(json.Value.Arr(move group))
+      }
+    }
+    return Ok(json.Value.Arr(move out))
+  }
+  if name.eq("groupby") {
+    var by = String.new()
+    if given.plain.len() > 0 { by = shown(given.plain.at(0)) }
+    match named_argument(given, "attribute") {
+      Some(found) => { by = shown(found) }
+      None => {}
+    }
+    if by.is_empty() { return Err("groupby takes the name of an attribute") }
+    var keys = List<json.Value>.new()
+    for i in 0..items.len() { keys.push(attribute_of(items.at(i), by)) }
+    let order = sorted_positions(keys, false)
+    var out = List<json.Value>.new()
+    var at = 0
+    while at < order.len() {
+      let key = keys.at(order.at(at)).clone()
+      var group = List<json.Value>.new()
+      while at < order.len() && ordering(keys.at(order.at(at)), key) == 0 {
+        group.push(items.at(order.at(at)).clone())
+        at = at + 1
+      }
+      var entry = json.record()
+      entry.put("grouper", key.clone())
+      entry.put("list", json.Value.Arr(move group))
+      out.push(entry.value())
+    }
+    return Ok(json.Value.Arr(move out))
+  }
+  if name.eq("map") {
+    var out = List<json.Value>.new()
+    match named_argument(given, "attribute") {
+      Some(found) => {
+        let by = shown(found)
+        let fallback = named_argument(given, "default")
+        for i in 0..items.len() {
+          var piece = attribute_of(items.at(i), by)
+          let missing = match piece { Null => { true } _ => { false } }
+          if missing {
+            match fallback {
+              Some(other) => { piece = other.clone() }
+              None => {}
+            }
+          }
+          out.push(move piece)
+        }
+      }
+      None => {
+        if given.plain.is_empty() { return Err("map takes attribute='name' or the name of a filter") }
+        let filter = shown(given.plain.at(0))
+        var argument = json.Value.Null
+        if given.plain.len() > 1 { argument = given.plain.at(1).clone() }
+        let own = env.filters.find(filter)
+        for i in 0..items.len() {
+          if own >= 0 { out.push(json.Value.Str(env.filters.run.at(own)(shown(items.at(i)), shown(argument)))) } else { out.push(apply(filter, items.at(i), argument)?) }
+        }
+      }
+    }
+    return Ok(json.Value.Arr(move out))
+  }
+  // select, reject, selectattr, rejectattr
+  let by_attribute = name.ends_with("attr")
+  let keep = name.starts_with("select")
+  var first = 0
+  var attribute = String.new()
+  if by_attribute {
+    if given.plain.is_empty() { return Err("{name} takes the name of an attribute") }
+    attribute = shown(given.plain.at(0))
+    first = 1
+  }
+  var test = String.new()
+  var arguments = List<json.Value>.new()
+  if given.plain.len() > first {
+    test = shown(given.plain.at(first))
+    for i in first + 1..given.plain.len() { arguments.push(given.plain.at(i).clone()) }
+  }
+  var out = List<json.Value>.new()
+  for i in 0..items.len() {
+    var subject = items.at(i).clone()
+    if by_attribute { subject = attribute_of(items.at(i), attribute) }
+    var passes = false
+    if test.is_empty() { passes = truthy(subject) } else { passes = holds(env, subject, test, arguments)? }
+    if passes == keep { out.push(items.at(i).clone()) }
+  }
+  return Ok(json.Value.Arr(move out))
+}
+
+// `x` to `places` decimals: to the nearest ("common"), down ("floor") or up ("ceil")
+fn rounded(x: Float, places: Int, method: view String) -> Float {
+  var scale = 1.0
+  for i in 0..places { scale = scale * 10.0 }
+  let scaled = x * scale
+  // beyond this every number is already whole
+  if !(scaled < 4000000000000000.0 && scaled > -4000000000000000.0) { return x }
+  let cut = scaled.to_int().to_float()
+  var whole = cut
+  if method.eq("floor") {
+    if cut > scaled { whole = cut - 1.0 }
+  } else if method.eq("ceil") {
+    if cut < scaled { whole = cut + 1.0 }
+  } else {
+    let rest = scaled - cut
+    if rest >= 0.5 { whole = cut + 1.0 }
+    if rest <= -0.5 { whole = cut - 1.0 }
+  }
+  return whole / scale
+}
+
+// "1 byte", "999 bytes", "1.5 kB": units of 1000, or of 1024 with `binary`
+fn file_size(bytes: Int, binary: Bool) -> String {
+  if bytes == 1 { return String.from("1 Byte") }
+  var unit = 1000
+  if binary { unit = 1024 }
+  if bytes < unit { return "{bytes} Bytes" }
+  let names = ["kB", "MB", "GB", "TB", "PB"]
+  let binaries = ["KiB", "MiB", "GiB", "TiB", "PiB"]
+  var size = unit
+  var at = 0
+  while at < 4 && bytes / size >= unit {
+    size = size * unit
+    at = at + 1
+  }
+  var whole = bytes / size
+  var tenth = (bytes % size * 10 + size / 2) / size
+  if tenth == 10 {
+    whole = whole + 1
+    tenth = 0
+  }
+  if binary { return "{whole}.{tenth} {binaries[at]}" }
+  return "{whole}.{tenth} {names[at]}"
 }
 
 fn apply(name: view String, value: view json.Value, argument: view json.Value) -> Result<json.Value, String> {
@@ -1054,7 +1499,7 @@ fn apply(name: view String, value: view json.Value, argument: view json.Value) -
       _ => { return Ok(value.clone()) }
     }
   }
-  if name.eq("length") {
+  if name.eq("length") || name.eq("count") {
     match value {
       Arr(items) => { return Ok(json.Value.Int(items.len())) }
       Obj(members) => { return Ok(json.Value.Int(members.len())) }
@@ -1090,8 +1535,80 @@ fn apply(name: view String, value: view json.Value, argument: view json.Value) -
     items.reverse()
     return Ok(json.Value.Arr(move items))
   }
-  if name.eq("sort") || name.eq("sum") || name.eq("min") || name.eq("max") { return aggregate(name, value) }
+  if name.eq("sum") || name.eq("min") || name.eq("max") { return aggregate(name, value) }
+  if name.eq("list") {
+    match value {
+      Str(whole) => {
+        var out = List<json.Value>.new()
+        var from = 0
+        for i in 1..whole.len() + 1 {
+          if i < whole.len() && whole.byte(i) >= 128 && whole.byte(i) < 192 { continue }
+          out.push(string_value(String.from(whole.slice(from, i))))
+          from = i
+        }
+        return Ok(json.Value.Arr(move out))
+      }
+      _ => { return Ok(json.Value.Arr(items_of(value))) }
+    }
+  }
+  if name.eq("items") {
+    var out = List<json.Value>.new()
+    match value {
+      Obj(members) => {
+        for i in 0..members.len() {
+          var pair = List<json.Value>.new()
+          pair.push(json.Value.Str(members.at(i).key.clone()))
+          pair.push(members.at(i).value.clone())
+          out.push(json.Value.Arr(move pair))
+        }
+      }
+      Null => {}
+      _ => { return Err("items needs an object") }
+    }
+    return Ok(json.Value.Arr(move out))
+  }
+  if name.eq("unique") {
+    let items = items_of(value)
+    var seen = Set<String>.new()
+    var out = List<json.Value>.new()
+    for i in 0..items.len() {
+      let key = json.to_string(items.at(i))
+      if !seen.contains(key) {
+        seen.insert(key.clone())
+        out.push(items.at(i).clone())
+      }
+    }
+    return Ok(json.Value.Arr(move out))
+  }
+  if name.eq("float") {
+    match json.as_float(value) {
+      Some(x) => { return Ok(json.Value.Float(x)) }
+      None => {}
+    }
+    match text.parse_float(String.from(shown(value).trim())) {
+      Ok(number) => { return Ok(json.Value.Float(number)) }
+      Err(_) => { return Ok(json.Value.Float(0.0)) }
+    }
+  }
   let text = shown(value)
+  if name.eq("wordcount") {
+    var count = 0
+    var inside = false
+    for i in 0..text.len() {
+      let space = blank(text.byte(i))
+      if !space && !inside { count = count + 1 }
+      inside = !space
+    }
+    return Ok(json.Value.Int(count))
+  }
+  if name.eq("filesizeformat") {
+    var bytes = 0
+    match json.as_int(value) {
+      Some(n) => { bytes = n }
+      None => { if !text.parse_int(bytes) { return Err("filesizeformat needs a number") } }
+    }
+    return Ok(json.Value.Str(file_size(bytes, truthy(argument))))
+  }
   if name.eq("int") {
     var number = 0
     match json.as_int(value) {
