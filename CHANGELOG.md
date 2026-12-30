@@ -16,8 +16,6 @@
   to count as an empty text), and filter arguments
   that were ignored before.
 
-## Unreleased
-
 ## 1.6.0
 
 - Fixed: templates read a decimal literal such as `1.5` as a missing name, compared a decimal with a number as
