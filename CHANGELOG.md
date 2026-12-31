@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.9.0
+
 - Templates: `{% set name %}…{% endset %}`, `{% autoescape false %}`, `namespace()` with `{% set ns.name = … %}`,
   and the filters `format`, `center`, `wordwrap`, `urlize`, `xmlattr`, `attr`, `random` and `pprint`.
 - Settings: `Config.from_json`, `get_namespace`, `open_resource`, `open_instance_resource`, `session_path`,

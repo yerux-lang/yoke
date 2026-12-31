@@ -1,4 +1,4 @@
 # Requires Yerux 3.11.0 or newer (the manifest has no field for it).
 [package]
 name = "yoke"
-version = "1.8.0"
+version = "1.9.0"
