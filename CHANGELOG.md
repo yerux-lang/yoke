@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.10.0
+
 - Applications: `add_url_rule` and `endpoint`, `before_app_request` and `after_app_request` from a blueprint,
   `App.static_files` for a blueprint's own files and `App.before_render`.
 - Requests and answers: `c.access_route`, `yoke.cache_control`, `If-Modified-Since` in `make_conditional` and

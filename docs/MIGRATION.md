@@ -21,6 +21,7 @@ Use Yerux 3.11.0 or newer (streaming routes need `Stream.add_header` of `std.htt
 | 1.7.0 | template expressions are read whole: what is not understood is now an error; request helpers | nothing |
 | 1.8.0 | cookie attributes, request headers and languages, conditional answers, `from_envvar` | nothing |
 | 1.9.0 | set blocks, `namespace()`, more filters, JSON settings; a form with too many parts gets 413 | nothing |
+| 1.10.0 | `run --reload`, a `debug` setting (off unless set), more application and request functions | nothing |
 
 If your application uses Yurt's engine through `yoke_sql`, read
 [Yurt's migration guide](https://github.com/yerux-lang/yurt/blob/main/docs/MIGRATION.md): `db.open` refuses a
