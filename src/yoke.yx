@@ -452,6 +452,19 @@ pub struct Config {
   /// when not empty, the `Domain` of the session cookie, such as "example.com", so that subdomains share the
   /// session; else only the host that set it gets it back
   session_domain: String,
+  /// the `Path` of the session cookie, "/" unless the application lives under a part of the host
+  session_path: String,
+  /// keeps scripts in the page from reading the session cookie
+  session_httponly: Bool,
+  /// `Partitioned`: the session cookie of a page shown inside another site is kept apart for each of them
+  /// (needs `secure_cookies`)
+  session_partitioned: Bool,
+  /// the most parts of a `multipart/form-data` request; more get 413
+  max_form_parts: Int,
+  /// where `open_resource` reads from
+  root_path: String,
+  /// where `open_instance_resource` reads from: what belongs to one installation and not to the sources
+  instance_path: String,
   /// adds `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` to every answer that lacks them
   security_headers: Bool,
   /// a panic in a view or a hook answers 500 through `errorhandler` and the server goes on (`std.recover`,
@@ -477,6 +490,12 @@ pub fn configure(secret_key: view String) -> Config {
     proxy_hops: 1,
     session_samesite: String.from("Lax"),
     session_domain: String.new(),
+    session_path: String.from("/"),
+    session_httponly: true,
+    session_partitioned: false,
+    max_form_parts: 64,
+    root_path: String.from("."),
+    instance_path: String.from("instance"),
     session_cookie: String.from("session"),
     session_lifetime_s: 2678400,
     secure_cookies: false,
@@ -501,7 +520,7 @@ pub fn configure(secret_key: view String) -> Config {
   }
 }
 
-struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String>, max_streams: Option<Int>, proxy_hops: Option<Int>, session_samesite: Option<String>, session_domain: Option<String> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String>, max_streams: Option<Int>, proxy_hops: Option<Int>, session_samesite: Option<String>, session_domain: Option<String>, session_path: Option<String>, session_httponly: Option<Bool>, session_partitioned: Option<Bool>, max_form_parts: Option<Int>, root_path: Option<String>, instance_path: Option<String> }
 
 derive FromConfig for FileSettings
 
@@ -538,6 +557,24 @@ fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
     None => {}
   }
   match found.session_domain { Some(value) => { c.session_domain = value.clone() } None => {} }
+  match found.session_path {
+    Some(value) => {
+      if !valid_cookie_path(value) { return Err("session_path starts with / and has no `;`") }
+      c.session_path = value.clone()
+    }
+    None => {}
+  }
+  match found.session_httponly { Some(value) => { c.session_httponly = value } None => {} }
+  match found.session_partitioned { Some(value) => { c.session_partitioned = value } None => {} }
+  match found.max_form_parts {
+    Some(value) => {
+      if value < 1 || value > 10000 { return Err("max_form_parts is 1 to 10000") }
+      c.max_form_parts = value
+    }
+    None => {}
+  }
+  match found.root_path { Some(value) => { c.root_path = value.clone() } None => {} }
+  match found.instance_path { Some(value) => { c.instance_path = value.clone() } None => {} }
   match found.read_timeout_ms { Some(value) => { c.read_timeout_ms = value } None => {} }
   match found.write_timeout_ms { Some(value) => { c.write_timeout_ms = value } None => {} }
   match found.idle_timeout_ms { Some(value) => { c.idle_timeout_ms = value } None => {} }
@@ -581,6 +618,77 @@ impl Config {
     }
     return self.from_toml(file)
   }
+
+  /// As `from_file` with `json.load`: the members of the JSON object in `file` are settings, by the names of the
+  /// `[yoke]` table in either case; other texts, numbers and booleans are settings of your own, under their name
+  /// in lower case. `YOKE_SECRET_KEY` and the like in the environment win.
+  fn from_json(mut self, file: view String) -> Result<Bool, String> {
+    let source = fs.read_to_string(file).map_err(|problem| problem.message.clone())?
+    let document = json.parse(source).map_err(|problem| "invalid config {file}: {problem.message}")?
+    let members = match document {
+      Obj(found) => { found.clone() }
+      _ => { return Err("invalid config {file}: an object is needed") }
+    }
+    var given = List<json.Member>.new()
+    var own = List<(String, String)>.new()
+    let known = String.from("secret_key static_folder template_folder session_lifetime secure_cookies csrf max_body log_level access_log security_headers catch_panics session_database workers queue read_timeout_ms write_timeout_ms idle_timeout_ms server_name max_streams proxy_hops session_samesite session_domain session_path session_httponly session_partitioned max_form_parts root_path instance_path").split(" ")
+    for i in 0..members.len() {
+      let name = members.at(i).key.to_lower()
+      if known.contains(name) {
+        given.push(json.member(name, members.at(i).value.clone()))
+        continue
+      }
+      match members.at(i).value {
+        Str(value) => { own.push((name.clone(), String.from(value))) }
+        Int(value) => { own.push((name.clone(), "{value}")) }
+        Float(value) => { own.push((name.clone(), "{value}")) }
+        Bool(value) => { own.push((name.clone(), "{value}")) }
+        _ => { return Err("invalid config {file}: `{name}` must be a text, a number or a boolean") }
+      }
+    }
+    let object = json.object(move given)
+    var wrong = List<String>.new()
+    let found = FileSettings {
+      secret_key: json_text(object, "secret_key", wrong), static_folder: json_text(object, "static_folder", wrong),
+      template_folder: json_text(object, "template_folder", wrong), session_lifetime: json_int(object, "session_lifetime", wrong),
+      secure_cookies: json_bool(object, "secure_cookies", wrong), csrf: json_bool(object, "csrf", wrong),
+      max_body: json_int(object, "max_body", wrong), log_level: json_text(object, "log_level", wrong),
+      access_log: json_bool(object, "access_log", wrong), security_headers: json_bool(object, "security_headers", wrong),
+      catch_panics: json_bool(object, "catch_panics", wrong), session_database: json_text(object, "session_database", wrong),
+      workers: json_int(object, "workers", wrong), queue: json_int(object, "queue", wrong),
+      read_timeout_ms: json_int(object, "read_timeout_ms", wrong), write_timeout_ms: json_int(object, "write_timeout_ms", wrong),
+      idle_timeout_ms: json_int(object, "idle_timeout_ms", wrong), server_name: json_text(object, "server_name", wrong),
+      max_streams: json_int(object, "max_streams", wrong), proxy_hops: json_int(object, "proxy_hops", wrong),
+      session_samesite: json_text(object, "session_samesite", wrong), session_domain: json_text(object, "session_domain", wrong),
+      session_path: json_text(object, "session_path", wrong), session_httponly: json_bool(object, "session_httponly", wrong),
+      session_partitioned: json_bool(object, "session_partitioned", wrong), max_form_parts: json_int(object, "max_form_parts", wrong),
+      root_path: json_text(object, "root_path", wrong), instance_path: json_text(object, "instance_path", wrong),
+    }
+    if !wrong.is_empty() { return Err("invalid config {file}: {wrong.join(", ")}") }
+    let _ = apply(self, found)?
+    for i in 0..own.len() { self.set(own.at(i).0, own.at(i).1) }
+    let source_env = config.Config { document: String.new() }
+    let from_environment = FileSettings.from_config(source_env, "yoke", "YOKE")?
+    return apply(self, from_environment)
+  }
+
+  /// The settings of your own whose name starts with `prefix`, under the rest of their name in lower case, as
+  /// `app.config.get_namespace`.
+  fn get_namespace(view self, prefix: view String) -> List<(String, String)> {
+    let wanted = prefix.to_lower()
+    var out = List<(String, String)>.new()
+    for i in 0..self.values.len() {
+      let name = self.values.at(i).0.to_lower()
+      if name.starts_with(wanted) && name.len() > wanted.len() { out.push((name.slice(wanted.len(), name.len()), self.values.at(i).1.clone())) }
+    }
+    return move out
+  }
+
+  /// The text of the file `name` under `root_path`.
+  fn open_resource(view self, name: view String) -> Result<String, String> { return read_below(self.root_path, name) }
+
+  /// The text of the file `name` under `instance_path`.
+  fn open_instance_resource(view self, name: view String) -> Result<String, String> { return read_below(self.instance_path, name) }
 
   /// Apply typed YOKE_* overrides to the current config, and keep each `YOKE_APP_<NAME>` as the setting
   /// `<name>` (in lower case).
@@ -654,6 +762,49 @@ impl Config {
   fn add_template(mut self, name: view String, source: view String) {
     self.templates.add(name, source)
   }
+}
+
+fn json_text(object: view json.Value, name: view String, wrong: mut List<String>) -> Option<String> {
+  match json.get(object, name) {
+    Some(value) => {
+      let found = json.as_str(value)
+      if found.is_none() { wrong.push("`{name}` must be a text") }
+      return move found
+    }
+    None => { return None }
+  }
+}
+
+fn json_int(object: view json.Value, name: view String, wrong: mut List<String>) -> Option<Int> {
+  match json.get(object, name) {
+    Some(value) => {
+      let found = json.as_int(value)
+      if found.is_none() { wrong.push("`{name}` must be a whole number") }
+      return found
+    }
+    None => { return None }
+  }
+}
+
+fn json_bool(object: view json.Value, name: view String, wrong: mut List<String>) -> Option<Bool> {
+  match json.get(object, name) {
+    Some(value) => {
+      let found = json.as_bool(value)
+      if found.is_none() { wrong.push("`{name}` must be true or false") }
+      return found
+    }
+    None => { return None }
+  }
+}
+
+// a file of the application's own, never one outside `folder`
+fn read_below(folder: view String, name: view String) -> Result<String, String> {
+  if name.is_empty() || name.starts_with("/") || name.contains("\\") || name.contains(":") { return Err("`{name}` is not a name below the folder") }
+  let parts = name.split("/")
+  for i in 0..parts.len() {
+    if parts.at(i).eq("..") { return Err("`{name}` is not a name below the folder") }
+  }
+  return fs.read_to_string(path.join(folder, name)).map_err(|problem| "cannot read {name}: {problem.message}")
 }
 
 // every file under `folder`, named by its path inside it
@@ -2086,6 +2237,15 @@ fn expired_cookie(name: view String, secure: Bool) -> String {
 
 fn valid_samesite(value: view String) -> Bool { return value.eq("Lax") || value.eq("Strict") || value.eq("None") }
 
+fn valid_cookie_path(value: view String) -> Bool {
+  if !value.starts_with("/") || value.len() > 1024 { return false }
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if b <= 32 || b == 59 || b >= 127 { return false }
+  }
+  return true
+}
+
 fn valid_domain(value: view String) -> Bool {
   if value.len() > 253 { return false }
   for i in 0..value.len() {
@@ -2095,10 +2255,19 @@ fn valid_domain(value: view String) -> Bool {
   return true
 }
 
+// `Path`, `HttpOnly` and `Partitioned` as the settings say, over the line of a cookie with the usual ones
+fn session_attributes(line: view String, cfg: view Config) -> String {
+  var out = line.replace("; Path=/;", "; Path={cfg.session_path};")
+  if !cfg.session_httponly { out = out.replace("; HttpOnly", "") }
+  if cfg.session_partitioned { out.push_str("; Partitioned") }
+  return move out
+}
+
 // the header that drops the session cookie: it must name the domain the cookie was set for
 fn expired_session(cfg: view Config) -> String {
   var line = expired_cookie(cfg.session_cookie, cfg.secure_cookies)
   line = line.replace("SameSite=Lax", "SameSite={cfg.session_samesite}")
+  line = session_attributes(line, cfg)
   if !cfg.session_domain.is_empty() { line.push_str("; Domain={cfg.session_domain}") }
   return move line
 }
@@ -2180,9 +2349,9 @@ fn read_members(values: view json.Value, out: mut Map<String, String>) {
 // the signed session cookie; a permanent session outlives the browser: the cookie says for how long
 fn session_cookie_header(answer: mut Response, cfg: view Config, payload: view String, permanent: Bool) -> Bool {
   if !server.set_signed_session_cookie(answer, cfg.session_cookie, payload, cfg.secret_key) { return false }
-  if cfg.secure_cookies || permanent || !cfg.session_domain.is_empty() || !cfg.session_samesite.eq("Lax") {
+  if cfg.secure_cookies || permanent || !cfg.session_domain.is_empty() || !cfg.session_samesite.eq("Lax") || !cfg.session_path.eq("/") || !cfg.session_httponly || cfg.session_partitioned {
     let set = answer.headers.pop()
-    var line = set.1.replace("SameSite=Lax", "SameSite={cfg.session_samesite}")
+    var line = session_attributes(set.1.replace("SameSite=Lax", "SameSite={cfg.session_samesite}"), cfg)
     if !cfg.session_domain.is_empty() { line.push_str("; Domain={cfg.session_domain}") }
     if permanent { line.push_str("; Max-Age={cfg.session_lifetime_s}") }
     if cfg.secure_cookies { line.push_str("; Secure") }
@@ -2247,6 +2416,9 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
   if !valid_samesite(cfg.session_samesite) { return Err("session_samesite is Lax, Strict or None") }
   if cfg.session_samesite.eq("None") && !cfg.secure_cookies { return Err("session_samesite None needs secure_cookies") }
   if !valid_domain(cfg.session_domain) { return Err("session_domain is a host such as \"example.com\"") }
+  if !valid_cookie_path(cfg.session_path) { return Err("session_path starts with / and has no `;`") }
+  if cfg.session_partitioned && !cfg.secure_cookies { return Err("session_partitioned needs secure_cookies") }
+  if cfg.max_form_parts < 1 || cfg.max_form_parts > 10000 { return Err("max_form_parts is 1 to 10000") }
   var templates = template.templates()
   for i in 0..cfg.templates.names.len() { templates.add(cfg.templates.names.at(i), cfg.templates.sources.at(i)) }
   for i in 0..cfg.templates.global_names.len() { templates.add_global(cfg.templates.global_names.at(i), cfg.templates.global_values.at(i).clone()) }
@@ -2331,9 +2503,9 @@ impl < S: Application > Core<S> {
         Err(problem) => { return Err(abort_with(400, problem)) }
       }
     } else if kind.eq("multipart/form-data") {
-      let parts = match server.multipart(req, 64) {
+      let parts = match server.multipart(req, self.cfg.max_form_parts) {
         Ok(found) => { move found }
-        Err(problem) => { return Err(abort_with(400, problem)) }
+        Err(problem) => { return Err(abort_with(if problem.contains("too many parts") { 413 } else { 400 }, problem)) }
       }
       for i in 0..parts.len() {
         if parts.at(i).filename.is_empty() {

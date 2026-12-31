@@ -82,9 +82,13 @@ yoke: Config.fn add_template(mut self, name: view String, source: view String)
 yoke: Config.fn from_env(mut self) -> Result<Bool, String>
 yoke: Config.fn from_environment(mut self, directory: view String) -> Result<String, String>
 yoke: Config.fn from_envvar(mut self, name: view String, silent: Bool) -> Result<Bool, String>
+yoke: Config.fn from_json(mut self, file: view String) -> Result<Bool, String>
 yoke: Config.fn from_object<T: Settings>(mut self, object: view T)
 yoke: Config.fn from_toml(mut self, file: view String) -> Result<Bool, String>
 yoke: Config.fn get(view self, name: view String) -> Option<String>
+yoke: Config.fn get_namespace(view self, prefix: view String) -> List<(String, String)>
+yoke: Config.fn open_instance_resource(view self, name: view String) -> Result<String, String>
+yoke: Config.fn open_resource(view self, name: view String) -> Result<String, String>
 yoke: Config.fn set(mut self, name: view String, value: view String)
 yoke: Context.fn accept_languages(view self) -> List<String>
 yoke: Context.fn after_this_request(mut self, change: fn(mut Response))

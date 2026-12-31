@@ -469,7 +469,7 @@ test "reference syntax, group 3" {
   wrong = wrong + check_reference("{{% set a, b = 1, 2, 3 %}}", "", true)
   wrong = wrong + check_reference("{{% set a, b = 5 %}}", "", true)
   wrong = wrong + check_reference("{{% set a.b = 1 %}}", "", true)
-  wrong = wrong + check_reference("{{% set x %}}y{{% endset %}}", "", true)
+  wrong = wrong + check_reference("{{% set x %}}y{{% endset %}}[{{{{ x }}}}]", "[y]", false)
   wrong = wrong + check_reference("{{% set x += 1 %}}", "", true)
   wrong = wrong + check_reference("{{{{ (n + 1) * 2 }}}}", "16", false)
   wrong = wrong + check_reference("{{{{ n+1 }}}}{{{{ n-1 }}}}", "86", false)
@@ -538,4 +538,69 @@ test "reference syntax, group 6" {
   wrong = wrong + check_reference("{{% macro m() %}}x{{% endmacro %}}{{{{ m() ~ m() }}}}", "", true)
   wrong = wrong + check_reference("{{% filter upper %}}a{{{{ u }}}}{{% endfilter %}}", "A&LT;I&GT;", false)
   assert(wrong == 0)
+}
+
+// set blocks, autoescape, namespaces and the filters format, center, wordwrap, urlize, xmlattr, attr, random, pprint
+fn same(got: view String, wanted: view String) {
+  if !got.eq(wanted) {
+    print("got: {got}")
+    assert(false)
+  }
+}
+
+fn draw_more(source: view String) -> String {
+  var data = json.record()
+  data.put_str("evil", "<b>")
+  data.put_str("mail", "see http://a.test/?x=1&y=<2>, or www.b.test. (ann@c.test)")
+  var attributes = json.record()
+  attributes.put_str("class", "a\"b")
+  attributes.put_int("width", 3)
+  data.put("attributes", attributes.value())
+  var bad = json.record()
+  bad.put_str("on x=1", "y")
+  data.put("bad", bad.value())
+  let known = template.templates()
+  let links = List<template.Link>.new()
+  match template.render_source(known, source, data.value(), links) {
+    Ok(page) => { return move page }
+    Err(problem) => { return "error: {problem}" }
+  }
+}
+
+test "a set block keeps what it drew, escaped once" {
+  same(draw_more("{{% set x %}}<i>{{{{ evil }}}}</i>{{% endset %}}{{{{ x }}}}|{{{{ x ~ evil }}}}"), "<i>&lt;b&gt;</i>|<i>&lt;b&gt;</i>&lt;b&gt;")
+  same(draw_more("{{% set x %}}a{{% endset %}}{{% set x = evil %}}{{{{ x }}}}"), "&lt;b&gt;")
+}
+
+test "autoescape can be turned off for a part" {
+  same(draw_more("{{% autoescape false %}}{{{{ evil }}}}{{{{ evil|e }}}}{{% endautoescape %}}{{{{ evil }}}}"), "<b>&lt;b&gt;&lt;b&gt;")
+  same(draw_more("{{% autoescape false %}}{{% set x %}}{{{{ evil }}}}{{% endset %}}{{{{ x }}}}{{% endautoescape %}}[{{{{ x }}}}]"), "<b>[]")
+}
+
+test "a namespace keeps what a loop sets" {
+  same(draw_more("{{% set ns = namespace(total=0, last='') %}}{{% for n in range(1, 4) %}}{{% set ns.total = ns.total + n %}}{{% endfor %}}{{{{ ns.total }}}}"), "6")
+  assert(draw_more("{{% set x = 1 %}}{{% set x.a = 2 %}}").starts_with("error: "))
+}
+
+test "format, center and wordwrap" {
+  same(draw_more("{{{{ '%s has %d, %05.1f%% [%-4s]'|format('ann', 3, 2.75, 'x') }}}}"), "ann has 3, 002.8% [x   ]")
+  assert(draw_more("{{{{ '%s %s'|format(1) }}}}").starts_with("error: "))
+  assert(draw_more("{{{{ '%999999d'|format(1) }}}}").starts_with("error: "))
+  same(draw_more("[{{{{ 'ab'|center(5) }}}}]"), "[  ab ]")
+  same(draw_more("{{{{ 'uno dos tres cuatro'|wordwrap(8) }}}}"), "uno dos\ntres\ncuatro")
+  same(draw_more("{{{{ 'abcdefgh'|wordwrap(3, wrapstring='/') }}}}"), "abc/def/gh")
+}
+
+test "urlize links addresses and escapes the rest" {
+  same(draw_more("{{{{ mail|urlize }}}}"), "see <a href=\"http://a.test/?x=1&amp;y=&lt;2\" rel=\"noopener\">http://a.test/?x=1&amp;y=&lt;2</a>&gt;, or <a href=\"https://www.b.test\" rel=\"noopener\">www.b.test</a>. (<a href=\"mailto:ann@c.test\">ann@c.test</a>)")
+  same(draw_more("{{{{ 'http://long.test/path'|urlize(8, true, target='_blank') }}}}"), "<a href=\"http://long.test/path\" target=\"_blank\" rel=\"noopener nofollow\">http://l...</a>")
+  same(draw_more("{{{{ '<script>'|urlize }}}}"), "&lt;script&gt;")
+}
+
+test "xmlattr, attr, random and pprint" {
+  same(draw_more("<p{{{{ attributes|xmlattr }}}}>"), "<p class=\"a&#34;b\" width=\"3\">")
+  assert(draw_more("{{{{ bad|xmlattr }}}}").starts_with("error: "))
+  same(draw_more("{{{{ attributes|attr('width') }}}}"), "3")
+  same(draw_more("{{{{ [7]|random }}}}"), "7")
+  same(draw_more("{{{{ [1, 2]|pprint }}}}"), "[\n  1,\n  2\n]")
 }

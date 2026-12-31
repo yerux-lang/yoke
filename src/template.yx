@@ -25,6 +25,8 @@
 // error.
 import std.json
 import std.text
+import std.rand
+import std.fmt as number_text
 import expressions
 
 /// A named URL pattern, as the application registered it: what `url_for` fills in. `defaults` are the values
@@ -277,7 +279,8 @@ pub fn url_with(links: view List<Link>, endpoint: view String, params: view List
 
 // ───────────────────────── parsing ─────────────────────────
 
-// kinds: 0 text, 1 variable, 2 if, 3 for, 4 block, 5 include, 6 extends, 7 set, 8 macro, 9 import, 10 from, 11 call, 12 with, 13 filter
+// kinds: 0 text, 1 variable, 2 if, 3 for, 4 block, 5 include, 6 extends, 7 set, 8 macro, 9 import, 10 from, 11 call, 12 with, 13 filter,
+// 14 set block, 15 autoescape, 16 set of a namespace attribute
 struct Node { kind: Int, text: String, name: String, body: List<Node>, orelse: List<Node> }
 
 fn leaf(kind: Int, text: view String) -> Node {
@@ -474,12 +477,36 @@ fn parse(all: view List<Piece>, at: mut Int, depth: Int) -> Result<List<Node>, S
     }
     if word.eq("set") {
       let equals = rest.find("=")
+      // `{% set name %} body {% endset %}`
+      if equals < 0 && expressions.is_identifier(rest) {
+        var node = leaf(14, "")
+        node.name = rest.clone()
+        node.body = parse(all, at, depth + 1)?
+        expect(all, at, "endset")?
+        out.push(move node)
+        continue
+      }
       if equals <= 0 { return Err("`set` needs `set name = value`") }
       let value = rest.slice(equals + 1, rest.len())
       let name = rest.slice(0, equals)
+      let target = String.from(name.trim())
+      let dot = target.find(".")
       var node = leaf(7, "")
       node.text = String.from(value.trim())
-      node.name = targets(String.from(name.trim()))?
+      if dot > 0 && expressions.is_identifier(String.from(target.slice(0, dot))) && expressions.is_identifier(String.from(target.slice(dot + 1, target.len()))) {
+        node.kind = 16
+        node.name = target.clone()
+      } else {
+        node.name = targets(target)?
+      }
+      out.push(move node)
+      continue
+    }
+    if word.eq("autoescape") {
+      if rest.is_empty() { return Err("`autoescape` needs true or false") }
+      var node = leaf(15, rest)
+      node.body = parse(all, at, depth + 1)?
+      expect(all, at, "endautoescape")?
       out.push(move node)
       continue
     }
@@ -611,6 +638,30 @@ fn parse_source(source: view String) -> Result<List<Node>, String> {
 struct Scope {
   data: json.Value, locals: List<json.Member>, links: List<Link>, block: String, level: Int, space: String,
   filters: FilterSet, caller: List<Node>, caller_locals: List<json.Member>, caller_space: String, has_caller: Bool,
+  // inside `{% autoescape false %}`
+  unescaped: Bool,
+}
+
+// A local is marked by a byte after its name, which no template name or data can hold: 1 for the page text that a
+// `set` block drew, 2 for a `namespace()`
+fn marked(key: view String, name: view String, mark: Int) -> Bool {
+  return key.len() == name.len() + 1 && key.byte(name.len()) == mark && key.starts_with(name)
+}
+
+fn mark_of(name: view String, mark: Int) -> String {
+  var key = String.from(name)
+  key.push_byte(mark)
+  return move key
+}
+
+fn local_named(env: view Scope, name: view String) -> Int {
+  var k = env.locals.len() - 1
+  while k >= 0 {
+    let key = env.locals.at(k).key.clone()
+    if key.eq(name) || marked(key, name, 1) || marked(key, name, 2) { return k }
+    k = k - 1
+  }
+  return -1
 }
 
 fn string_value(s: view String) -> json.Value { return json.Value.Str(String.from(s)) }
@@ -679,11 +730,8 @@ fn evaluate_tuple(env: view Scope, e: view String) -> Result<json.Value, String>
 }
 
 fn lookup_name(env: view Scope, name: view String) -> Option<json.Value> {
-  var k = env.locals.len() - 1
-  while k >= 0 {
-    if env.locals.at(k).key.eq(name) { return Some(env.locals.at(k).value.clone()) }
-    k = k - 1
-  }
+  let local = local_named(env, name)
+  if local >= 0 { return Some(env.locals.at(local).value.clone()) }
   match json.get(env.data, name) {
     Some(found) => { return Some(found.clone()) }
     None => { return None }
@@ -1401,6 +1449,13 @@ fn signature(name: view String) -> Option<(Int, String)> {
   if name.eq("filesizeformat") { return Some((1, String.from("binary"))) }
   if name.eq("int") || name.eq("float") { return Some((1, String.from("default"))) }
   if name.eq("sum") || name.eq("min") || name.eq("max") || name.eq("unique") { return Some((0, String.from("attribute"))) }
+  if name.eq("format") { return Some((100, String.new())) }
+  if name.eq("center") { return Some((1, String.from("width"))) }
+  if name.eq("wordwrap") { return Some((3, String.from("width break_long_words wrapstring"))) }
+  if name.eq("urlize") { return Some((4, String.from("trim_url_limit nofollow target rel"))) }
+  if name.eq("xmlattr") { return Some((1, String.from("autospace"))) }
+  if name.eq("attr") { return Some((1, String.from("name"))) }
+  if name.eq("random") || name.eq("pprint") { return Some((0, String.new())) }
   let plain = String.from("safe e escape forceescape length count first last reverse list items dictsort wordcount abs string urlencode tojson striptags upper lower trim capitalize title").split(" ")
   if plain.contains(name) { return Some((0, String.new())) }
   return None
@@ -1444,6 +1499,10 @@ fn filter_value(env: view Scope, name: view String, value: view json.Value, give
   }
   if name.eq("map") || name.eq("select") || name.eq("reject") || name.eq("selectattr") || name.eq("rejectattr") || name.eq("groupby") || name.eq("batch") || name.eq("slice") || name.eq("round") || name.eq("sort") || name.eq("dictsort") || name.eq("indent") {
     return collected(env, name, value, given)
+  }
+  if name.eq("format") { return formatted(shown(value), given.plain) }
+  if name.eq("center") || name.eq("wordwrap") || name.eq("urlize") || name.eq("xmlattr") || name.eq("attr") || name.eq("random") || name.eq("pprint") {
+    return written(name, value, given)
   }
   if name.eq("default") {
     let fallback = argument_of(given, 0, "default_value")?
@@ -2021,6 +2080,317 @@ fn apply(name: view String, value: view json.Value, argument: view json.Value) -
   return Err("unknown filter `{name}`")
 }
 
+// a whole argument by place or name, `otherwise` when it is not given
+fn number_given(given: view Given, position: Int, name: view String, otherwise: Int) -> Result<Int, String> {
+  let found = argument_of(given, position, name)?
+  if missing(found) { return Ok(otherwise) }
+  match json.as_int(found) {
+    Some(n) => { return Ok(n) }
+    None => { return Err("`{name}` is a whole number") }
+  }
+}
+
+// `center`, `wordwrap`, `urlize`, `xmlattr`, `attr`, `random` and `pprint`
+fn written(name: view String, value: view json.Value, given: view Given) -> Result<json.Value, String> {
+  if name.eq("center") {
+    let width = number_given(given, 0, "width", 80)?
+    if width < 0 || width > 10000 { return Err("center takes a width from 0 to 10000") }
+    let text = shown(value)
+    let pad = width - characters(text).len()
+    if pad <= 0 { return Ok(json.Value.Str(text.clone())) }
+    // the odd space goes where Python's `center` puts it
+    let left = pad / 2 + (pad % 2) * (width % 2)
+    var out = String.new()
+    for _i in 0..left { out.push_byte(32) }
+    out.push_str(text)
+    for _i in 0..pad - left { out.push_byte(32) }
+    return Ok(json.Value.Str(move out))
+  }
+  if name.eq("wordwrap") {
+    let width = number_given(given, 0, "width", 79)?
+    if width < 1 || width > 10000 { return Err("wordwrap takes a width from 1 to 10000") }
+    let break_long = argument_of(given, 1, "break_long_words")?
+    let between = argument_of(given, 2, "wrapstring")?
+    let separator = if missing(between) { String.from("\n") } else { shown(between) }
+    if separator.len() > 100 { return Err("wordwrap takes a wrapstring of up to 100 bytes") }
+    return Ok(json.Value.Str(wrapped(shown(value), width, missing(break_long) || truthy(break_long), separator)))
+  }
+  if name.eq("urlize") {
+    let limit = number_given(given, 0, "trim_url_limit", 0)?
+    let nofollow = truthy(argument_of(given, 1, "nofollow")?)
+    var attributes = String.new()
+    let target = argument_of(given, 2, "target")?
+    if !missing(target) { attributes.push_str(" target=\"{escape(shown(target))}\"") }
+    var rel = String.from("noopener")
+    let extra = argument_of(given, 3, "rel")?
+    if !missing(extra) { rel.push_str(" {shown(extra)}") }
+    if nofollow { rel.push_str(" nofollow") }
+    attributes.push_str(" rel=\"{escape(rel)}\"")
+    return Ok(json.Value.Str(linked(shown(value), limit, attributes)))
+  }
+  if name.eq("xmlattr") {
+    let autospace = argument_of(given, 0, "autospace")?
+    var out = String.new()
+    match value {
+      Obj(members) => {
+        for i in 0..members.len() {
+          if missing(members.at(i).value) { continue }
+          let key = members.at(i).key.clone()
+          if key.is_empty() { return Err("xmlattr: an attribute has a name") }
+          for k in 0..key.len() {
+            let b = key.byte(k)
+            if b <= 32 || b == 34 || b == 39 || b == 47 || b == 60 || b == 61 || b == 62 || b == 96 || b == 127 { return Err("xmlattr: `{key}` cannot be the name of an attribute") }
+          }
+          if !out.is_empty() { out.push_byte(32) }
+          out.push_str("{key}=\"{escape(shown(members.at(i).value))}\"")
+        }
+      }
+      _ => { return Err("xmlattr needs an object") }
+    }
+    if !out.is_empty() && (missing(autospace) || truthy(autospace)) { out = " {out}" }
+    return Ok(json.Value.Str(move out))
+  }
+  if name.eq("attr") {
+    let wanted = argument_of(given, 0, "name")?
+    if missing(wanted) { return Err("attr takes the name of an attribute") }
+    match json.get(value, shown(wanted)) {
+      Some(found) => { return Ok(found.clone()) }
+      None => { return Ok(json.Value.Null) }
+    }
+  }
+  if name.eq("random") {
+    let items = iterable(value)?
+    if items.is_empty() { return Ok(json.Value.Null) }
+    var rng = rand.system()
+    // the high bits of this generator are the better ones
+    return Ok(items.at(rand.next(rng) / 65536 % items.len()).clone())
+  }
+  var out = String.new()
+  indented(value, 0, out)
+  return Ok(json.Value.Str(move out))
+}
+
+// lines of up to `width` characters, broken between words, each line of the source on its own
+fn wrapped(text: view String, width: Int, break_long: Bool, separator: view String) -> String {
+  var out = String.new()
+  let lines = text.split("\n")
+  for l in 0..lines.len() {
+    if l > 0 { out.push_str(separator) }
+    let words = String.from(lines.at(l).trim()).split(" ")
+    var used = 0
+    for w in 0..words.len() {
+      let word = characters(String.from(words.at(w)))
+      if word.is_empty() { continue }
+      if used > 0 && used + 1 + word.len() <= width {
+        out.push_byte(32)
+        used = used + 1
+      } else if used > 0 && !(break_long && word.len() > width && used + 1 < width) {
+        out.push_str(separator)
+        used = 0
+      } else if used > 0 {
+        out.push_byte(32)
+        used = used + 1
+      }
+      for k in 0..word.len() {
+        if break_long && used >= width && word.len() > width {
+          out.push_str(separator)
+          used = 0
+        }
+        out.push_str(shown(word.at(k)))
+        used = used + 1
+      }
+    }
+  }
+  return move out
+}
+
+// whether `word` is a mail address: one `@` between a name and a dotted host
+fn is_address(word: view String) -> Bool {
+  let at = word.find("@")
+  if at <= 0 || word.find_from("@", at + 1) >= 0 || word.contains(":") || word.starts_with("www.") { return false }
+  let host = String.from(word.slice(at + 1, word.len()))
+  return host.find(".") > 0 && !host.ends_with(".")
+}
+
+// the text escaped, with its web and mail addresses as links
+fn linked(text: view String, limit: Int, attributes: view String) -> String {
+  var out = String.new()
+  var from = 0
+  while from < text.len() {
+    var to = from
+    if blank(text.byte(from)) {
+      while to < text.len() && blank(text.byte(to)) { to = to + 1 }
+      out.push_str(text.slice(from, to))
+      from = to
+      continue
+    }
+    while to < text.len() && !blank(text.byte(to)) { to = to + 1 }
+    var first = from
+    var last = to
+    // brackets and the punctuation of a sentence stay outside the link
+    while first < last && (text.byte(first) == 40 || text.byte(first) == 60) { first = first + 1 }
+    while last > first {
+      let b = text.byte(last - 1)
+      if !(b == 46 || b == 44 || b == 41 || b == 62 || b == 58 || b == 59 || b == 33 || b == 63) { break }
+      last = last - 1
+    }
+    let word = String.from(text.slice(first, last))
+    var href = String.new()
+    if (word.starts_with("http://") && word.len() > 7) || (word.starts_with("https://") && word.len() > 8) {
+      href = word.clone()
+    } else if word.starts_with("www.") && word.len() > 4 && !word.contains("@") {
+      href = "https://{word}"
+    } else if is_address(word) {
+      href = "mailto:{word}"
+    }
+    if href.is_empty() {
+      out.push_str(escape(String.from(text.slice(from, to))))
+    } else {
+      var label = word.clone()
+      let all = characters(word)
+      if limit > 0 && all.len() > limit && !href.starts_with("mailto:") {
+        label = String.new()
+        for k in 0..limit { label.push_str(shown(all.at(k))) }
+        label.push_str("...")
+      }
+      let extra = if href.starts_with("mailto:") { String.new() } else { String.from(attributes) }
+      out.push_str(escape(String.from(text.slice(from, first))))
+      out.push_str("<a href=\"{escape(href)}\"{extra}>{escape(label)}</a>")
+      out.push_str(escape(String.from(text.slice(last, to))))
+    }
+    from = to
+  }
+  return move out
+}
+
+// JSON over several lines, for reading
+fn indented(value: view json.Value, depth: Int, out: mut String) {
+  var pad = String.new()
+  for _i in 0..depth { pad.push_str("  ") }
+  match value {
+    Arr(items) => {
+      if items.is_empty() || depth > 30 { out.push_str(json.to_string(value)) return }
+      out.push_str("[\n")
+      for i in 0..items.len() {
+        out.push_str("{pad}  ")
+        indented(items.at(i), depth + 1, out)
+        if i + 1 < items.len() { out.push_str(",") }
+        out.push_str("\n")
+      }
+      out.push_str("{pad}]")
+    }
+    Obj(members) => {
+      if members.is_empty() || depth > 30 { out.push_str(json.to_string(value)) return }
+      out.push_str("{{\n")
+      for i in 0..members.len() {
+        let key = json.to_string(json.Value.Str(members.at(i).key.clone()))
+        out.push_str("{pad}  {key}: ")
+        indented(members.at(i).value, depth + 1, out)
+        if i + 1 < members.len() { out.push_str(",") }
+        out.push_str("\n")
+      }
+      out.push_str("{pad}}}")
+    }
+    _ => { out.push_str(json.to_string(value)) }
+  }
+}
+
+// `"%s: %.2f"|format(name, price)`: the `%s %d %i %f %x %%` of printf, with a width, a precision and `-` or `0`
+fn formatted(layout: view String, values: view List<json.Value>) -> Result<json.Value, String> {
+  var out = String.new()
+  var used = 0
+  var i = 0
+  while i < layout.len() {
+    let b = layout.byte(i)
+    if b != 37 {
+      out.push_byte(b)
+      i = i + 1
+      continue
+    }
+    i = i + 1
+    if i < layout.len() && layout.byte(i) == 37 {
+      out.push_byte(37)
+      i = i + 1
+      continue
+    }
+    var left = false
+    var zeros = false
+    while i < layout.len() && (layout.byte(i) == 45 || layout.byte(i) == 48) {
+      if layout.byte(i) == 45 { left = true } else { zeros = true }
+      i = i + 1
+    }
+    var width = 0
+    while i < layout.len() && layout.byte(i) >= 48 && layout.byte(i) <= 57 {
+      width = width * 10 + layout.byte(i) - 48
+      if width > 1000 { return Err("format takes widths up to 1000") }
+      i = i + 1
+    }
+    var precision = -1
+    if i < layout.len() && layout.byte(i) == 46 {
+      precision = 0
+      i = i + 1
+      while i < layout.len() && layout.byte(i) >= 48 && layout.byte(i) <= 57 {
+        precision = precision * 10 + layout.byte(i) - 48
+        if precision > 15 { return Err("format takes precisions up to 15") }
+        i = i + 1
+      }
+    }
+    if i >= layout.len() { return Err("format: `%` is not finished") }
+    let sign = layout.byte(i)
+    i = i + 1
+    if used >= values.len() { return Err("format needs more values") }
+    let value = values.at(used).clone()
+    used = used + 1
+    var piece = String.new()
+    var numeric = false
+    if sign == 115 {
+      piece = shown(value)
+      if precision >= 0 {
+        let all = characters(piece)
+        if all.len() > precision {
+          piece = String.new()
+          for k in 0..precision { piece.push_str(shown(all.at(k))) }
+        }
+      }
+    } else if sign == 100 || sign == 105 || sign == 120 {
+      numeric = true
+      var whole = 0
+      match json.as_int(value) {
+        Some(n) => { whole = n }
+        None => {
+          let x = match json.as_float(value) { Some(found) => { found } None => { return Err("`%d` needs a number") } }
+          if !(x < 4000000000000000.0 && x > -4000000000000000.0) { return Err("a number is too large") }
+          whole = x.to_int()
+        }
+      }
+      piece = if sign == 120 { number_text.format_int(whole, 16) } else { "{whole}" }
+    } else if sign == 102 {
+      numeric = true
+      let x = match json.as_float(value) { Some(found) => { found } None => { return Err("`%f` needs a number") } }
+      piece = number_text.fixed(x, if precision < 0 { 6 } else { precision })
+    } else {
+      return Err("format knows %s, %d, %i, %f, %x and %%")
+    }
+    var pad = width - characters(piece).len()
+    if pad <= 0 {
+      out.push_str(piece)
+    } else if left {
+      out.push_str(piece)
+      for _k in 0..pad { out.push_byte(32) }
+    } else if zeros && numeric {
+      var start = 0
+      if piece.starts_with("-") { out.push_byte(45) start = 1 }
+      for _k in 0..pad { out.push_byte(48) }
+      out.push_str(piece.slice(start, piece.len()))
+    } else {
+      for _k in 0..pad { out.push_byte(32) }
+      out.push_str(piece)
+    }
+  }
+  if used < values.len() { return Err("format was given more values than it uses") }
+  return Ok(json.Value.Str(move out))
+}
+
 // `sum`, `min`, `max` and `unique` of `items`, compared by `keys`
 fn aggregate(name: view String, items: view List<json.Value>, keys: view List<json.Value>) -> Result<json.Value, String> {
   if name.eq("sum") {
@@ -2337,7 +2707,15 @@ fn write(env: view Scope, x: view expressions.Expr, out: mut String) -> Result<B
     return Ok(true)
   }
   let value = eval(env, x)?
-  if x.kind.eq("filter") && x.text.eq("safe") && env.filters.find(x.text) < 0 && !escapes(x.args.at(0)) {
+  var as_is = env.unescaped && !escapes(x)
+  // these filters build markup and escape what goes into it themselves
+  if x.kind.eq("filter") && (x.text.eq("urlize") || x.text.eq("xmlattr")) && env.filters.find(x.text) < 0 { as_is = true }
+  if x.kind.eq("filter") && x.text.eq("safe") && env.filters.find(x.text) < 0 && !escapes(x.args.at(0)) { as_is = true }
+  if x.kind.eq("name") {
+    let local = local_named(env, x.text)
+    if local >= 0 && marked(env.locals.at(local).key, x.text, 1) { as_is = true }
+  }
+  if as_is {
     out.push_str(shown(value))
   } else {
     out.push_str(escape(shown(value)))
@@ -2487,8 +2865,40 @@ fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, block
       env.has_caller = outer_has
       let _ = (move done)?
     } else if kind == 7 {
+      match namespace_of(env, nodes.at(i).text)? {
+        Some(fresh) => { env.locals.push(json.member(mark_of(nodes.at(i).name, 2), fresh.clone())) }
+        None => {
+          let value = evaluate_tuple(env, nodes.at(i).text)?
+          bind(env, nodes.at(i).name, value)?
+        }
+      }
+    } else if kind == 14 {
+      var drawn = String.new()
+      let mark = env.locals.len()
+      emit(templates, env, nodes.at(i).body, blocks, depth, drawn)?
+      while env.locals.len() > mark { let _ = env.locals.pop() }
+      // escaped already, so it is not escaped again; drawn with autoescape off it is a text like any other
+      let key = if env.unescaped { nodes.at(i).name.clone() } else { mark_of(nodes.at(i).name, 1) }
+      env.locals.push(json.member(key, json.Value.Str(move drawn)))
+    } else if kind == 15 {
+      let off = !truthy(evaluate(env, nodes.at(i).text)?)
+      let before = env.unescaped
+      env.unescaped = off
+      let mark = env.locals.len()
+      let done = emit(templates, env, nodes.at(i).body, blocks, depth, out)
+      while env.locals.len() > mark { let _ = env.locals.pop() }
+      env.unescaped = before
+      let _ = (move done)?
+    } else if kind == 16 {
+      // `set ns.name = value`: the namespace keeps it after the loop or block that writes it
+      let dot = nodes.at(i).name.find(".")
+      let owner = String.from(nodes.at(i).name.slice(0, dot))
+      let member = String.from(nodes.at(i).name.slice(dot + 1, nodes.at(i).name.len()))
       let value = evaluate_tuple(env, nodes.at(i).text)?
-      bind(env, nodes.at(i).name, value)?
+      let local = local_named(env, owner)
+      if local < 0 || !marked(env.locals.at(local).key, owner, 2) { return Err("`set {nodes.at(i).name}` needs `{owner}` from `namespace()`") }
+      let changed = with_member(env.locals.at(local).value, member, value)
+      env.locals[local] = json.member(mark_of(owner, 2), changed.clone())
     } else if kind == 12 {
       // `with a=x, b=y`: names for the block only, each computed before any of them exists
       let parts = comma_parts_outside(nodes.at(i).text)
@@ -2527,6 +2937,34 @@ fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, block
     }
   }
   return Ok(true)
+}
+
+// the object that `namespace(a=1, ..)` starts, when `source` is that call
+fn namespace_of(env: view Scope, source: view String) -> Result<Option<json.Value>, String> {
+  let tree = expressions.parse(source, false, true)?
+  if !(tree.kind.eq("call") && tree.args.at(0).kind.eq("name") && tree.args.at(0).text.eq("namespace")) || env.filters.function("namespace") >= 0 {
+    return Ok(Option<json.Value>.None)
+  }
+  var out = json.record()
+  for i in 1..tree.args.len() {
+    if !tree.args.at(i).kind.eq("kw") { return Err("`namespace` takes name=value") }
+    out.put(tree.args.at(i).text, eval(env, tree.args.at(i).args.at(0))?)
+  }
+  return Ok(Some(out.value()))
+}
+
+fn with_member(value: view json.Value, name: view String, member: view json.Value) -> json.Value {
+  var members = List<json.Member>.new()
+  match value {
+    Obj(known) => {
+      for i in 0..known.len() {
+        if !known.at(i).key.eq(name) { members.push(json.member(known.at(i).key, known.at(i).value.clone())) }
+      }
+    }
+    _ => {}
+  }
+  members.push(json.member(name, member.clone()))
+  return json.object(move members)
 }
 
 // the template an `extends` or `include` names: unquoted, the value of that variable when there is one
@@ -2595,7 +3033,7 @@ pub fn render_with(templates: view Templates, filters: mut FilterSet, name: view
   for i in 0..links.len() { copies.push(Link { endpoint: links.at(i).endpoint.clone(), rule: links.at(i).rule.clone(), defaults: links.at(i).defaults.clone() }) }
   var env = Scope {
     data: with_globals(templates, move data), locals: List<json.Member>.new(), links: move copies, block: String.new(), level: 0, space: String.new(),
-    filters: filter_set(), caller: List<Node>.new(), caller_locals: List<json.Member>.new(), caller_space: String.new(), has_caller: false,
+    filters: filter_set(), caller: List<Node>.new(), caller_locals: List<json.Member>.new(), caller_space: String.new(), has_caller: false, unescaped: false,
   }
   var out = String.new()
   let wanted = name.clone()
