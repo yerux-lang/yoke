@@ -1,0 +1,175 @@
+// Hooks from blueprints, blueprint static files, endpoints apart from rules, small request and answer helpers,
+// and the reloader.
+import yoke
+import testing
+import cli
+import std.fs
+import std.json
+
+const DIR: Text = "/tmp/yoke-list-gaps"
+
+struct Site {}
+
+fn home(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return c.render("page", json.record().value())
+}
+
+fn late(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("late")) }
+
+fn price(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text(c.view_arg("value"))) }
+
+fn search(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text("{c.method} {c.body}")) }
+
+fn route(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> { return Ok(yoke.text(c.access_route().join(" "))) }
+
+fn dated(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var answer = yoke.text("news")
+  yoke.header(answer, "Last-Modified", "Sun, 06 Nov 1994 08:49:37 GMT")
+  yoke.cache_control(answer, "public, max-age=10")
+  yoke.cache_control(answer, "public, max-age=60")
+  c.make_conditional(answer)
+  return Ok(move answer)
+}
+
+fn macro_text(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var args = List<json.Value>.new()
+  args.push(json.Value.Str(String.from("<b>")))
+  return Ok(yoke.text(c.call_macro("macros", "bold", args)?))
+}
+
+fn bad_macro(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.call_macro("macros", "bold() %}}", List<json.Value>.new())?))
+}
+
+fn big_cookie(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let _ = c.set_cookie("k", "0123456789012345678901234567890123456789012345678901234567890123456789", 0)?
+  return Ok(yoke.text("set"))
+}
+
+fn broken(_s: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  panic("the gears slipped")
+  return Ok(yoke.text(""))
+}
+
+fn stamp(_s: view Site, c: mut yoke.Context, answer: mut yoke.Response) { yoke.header(answer, "X-App", "from-blueprint") }
+
+fn gate(_s: view Site, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  if c.path.ends_with("/closed") { return Ok(Some(yoke.text("closed"))) }
+  return Ok(None)
+}
+
+fn shop(app: mut yoke.App<Site>) {
+  app.before_app_request(gate)
+  app.after_app_request(stamp)
+  app.static_files("/assets", DIR)
+}
+
+fn drawn(c: view yoke.Context, name: view String, data: mut List<json.Member>) {
+  data.push(json.member("seen", json.Value.Str("{name} at {c.path}")))
+}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.register_blueprint("/shop", "shop", shop)
+    app.before_render(drawn)
+    app.get("/", "home", home)
+    app.get("/closed", "closed", late)
+    app.add_url_rule("GET", "/late", "late")
+    app.endpoint("late", late)
+    app.add_url_rule("GET", "/never", "never")
+    app.get("/price/<float:value>", "price", price)
+    app.route("QUERY", "/search", "search", search)
+    app.get("/route", "route", route)
+    app.get("/dated", "dated", dated)
+    app.get("/macro", "macro", macro_text)
+    app.get("/bad-macro", "bad_macro", bad_macro)
+    app.get("/cookie", "cookie", big_cookie)
+    app.get("/broken", "broken", broken)
+  }
+}
+
+fn settings() -> yoke.Config {
+  var cfg = yoke.configure("a secret key of enough length 1234567890")
+  cfg.add_template("page", "{{{{ seen }}}}")
+  cfg.add_template("macros", "{{% macro bold(x) %}}<i>{{{{ x }}}}</i>{{% endmacro %}}")
+  return move cfg
+}
+
+test "blueprint hooks and files, endpoints, float, query and the access route" {
+  let _ = fs.create_dir_all(DIR)
+  let _ = fs.write("{String.from(DIR)}/a.txt", "asset").unwrap()
+  var web = testing.client(Site {}, settings())
+  let page = web.get("/")
+  assert(page.body.eq("page at /"))
+  assert(testing.header(page, "X-App").eq("from-blueprint"))
+  assert(web.get("/closed").body.eq("closed"))
+  let asset = web.get("/shop/assets/a.txt")
+  assert(asset.status == 200 && asset.body.eq("asset"))
+  assert(web.get("/shop/assets/../list_gaps.yx").status != 200)
+  assert(web.get("/shop/assets/none").status == 404)
+  assert(web.get("/late").body.eq("late"))
+  assert(web.get("/never").status == 500)
+  assert(web.get("/price/12.50").body.eq("12.50"))
+  assert(web.get("/price/12").status == 404)
+  let found = web.request("QUERY", "/search", "application/json", "[1]")
+  assert(found.body.eq("QUERY [1]"))
+  assert(web.get("/route").body.is_empty())
+  var proxied = settings()
+  proxied.trust_proxy = true
+  var behind = testing.client(Site {}, move proxied)
+  var forwarded = List<(String, String)>.new()
+  forwarded.push((String.from("X-Forwarded-For"), String.from("10.0.0.1, 10.0.0.2")))
+  assert(behind.request_with("GET", "/route", forwarded, "", "").body.eq("10.0.0.1 10.0.0.2"))
+}
+
+test "modified since, cache control, macros from code, cookie size and debug" {
+  var web = testing.client(Site {}, settings())
+  let first = web.get("/dated")
+  assert(first.status == 200 && testing.header(first, "Cache-Control").eq("public, max-age=60"))
+  var since = List<(String, String)>.new()
+  since.push((String.from("If-Modified-Since"), String.from("Sun, 06 Nov 1994 08:49:37 GMT")))
+  assert(web.request_with("GET", "/dated", since, "", "").status == 304)
+  var older = List<(String, String)>.new()
+  older.push((String.from("If-Modified-Since"), String.from("Sat, 05 Nov 1994 08:49:37 GMT")))
+  assert(web.request_with("GET", "/dated", older, "", "").status == 200)
+  assert(web.get("/macro").body.eq("<i>&lt;b&gt;</i>"))
+  assert(web.get("/bad-macro").status == 500)
+  assert(web.get("/cookie").status == 200)
+  var small = settings()
+  small.max_cookie_size = 64
+  var strict = testing.client(Site {}, move small)
+  assert(strict.get("/cookie").status == 500)
+  var debugging = settings()
+  debugging.catch_panics = true
+  debugging.debug = true
+  var shown = testing.client(Site {}, move debugging)
+  let crash = shown.get("/broken")
+  assert(crash.status == 500 && crash.body.contains("the gears slipped"))
+  var quiet = settings()
+  quiet.catch_panics = true
+  var hidden = testing.client(Site {}, move quiet)
+  assert(!hidden.get("/broken").body.contains("gears"))
+}
+
+test "the reloader starts the server again when a file changes" {
+  let watched = "{String.from(DIR)}/watched"
+  let _ = fs.create_dir_all(watched)
+  let _ = fs.write("{watched}/a.yx", "one").unwrap()
+  var directories = List<String>.new()
+  directories.push(watched.clone())
+  let before = cli.snapshot(directories)
+  assert(before.eq(cli.snapshot(directories)))
+  var none = List<String>.new()
+  var serve = List<String>.new()
+  for word in ["sh", "-c", "sleep 30"] { serve.push(String.from(word)) }
+  // nothing changes: one start, and the child is stopped when the looks run out
+  assert_eq(cli.watch(none, serve, directories, 10, 3), 1)
+  var changing = List<String>.new()
+  for word in ["sh", "-c"] { changing.push(String.from(word)) }
+  changing.push("echo more >> {watched}/a.yx; sleep 30")
+  assert_eq(cli.watch(none, changing, directories, 200, 4), 4)
+  var failing = List<String>.new()
+  failing.push(String.from("false"))
+  assert_eq(cli.watch(failing, serve, directories, 10, 2), 0)
+  assert(!before.eq(cli.snapshot(directories)))
+}

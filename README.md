@@ -293,7 +293,7 @@ cfg.trust_proxy = true                // c.host(), c.scheme() and c.external_url
 let _ = cli.load_env(".env")?
 ```
 
-`cli.dispatch` has `run [--host H] [--port P]`, `routes`, `config` (secrets hidden), `help` and your commands.
+`cli.dispatch` has `run [--reload] [--host H] [--port P]`, `routes`, `config` (secrets hidden), `help` and your commands.
 A trailing slash in a path is optional: `/docs` and `/docs/` are the same route. `app.any_errorhandler` takes
 every error without a handler of its own, and `blueprint_any_errorhandler` does it for one blueprint.
 
@@ -355,7 +355,7 @@ In tests, read the session through a view: `session_transaction` and `session_va
 | Templates | inheritance, include, macros, `call` blocks, filters, functions, tests and globals of your own, arithmetic, methods of texts, lists and objects, `tojson`, `render_template_string`, `_anchor`, context processors, flashes by category, `is` tests, whitespace control, `self.block()` | `namespace`, keyword arguments to functions of your own, scoped and required blocks |
 | Sessions and flashing | signed cookie session, server-side sessions in a `std.sql` file with id renewal, permanent sessions, categories and category filtering in `get_flashed_messages` | custom session interface, other session backends |
 | Configuration | TOML, per-environment files, environment variables, configuration classes, settings of your own | instance folder |
-| Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, reloader, debugger (Yerux is compiled) |
+| Command line | `run`, `routes`, `config`, `help`, `.env` files, custom commands | `shell`, interactive debugger (Yerux is compiled) |
 | Extending | blueprints, signals, logging, extensions: login, forms, CORS, rate limits, database with `db` commands, cache, mail, translations | a registry of extensions, installing one from this repository by git |
 | Testing | client with cookies and headers, `head`, `options`, multipart posts, JSON answers, session transactions | CLI runner |
 | Examples | hello, checks, todo, blog, flaskr (the tutorial), bookmarks (HTML and API), api (REST with JWT), members (the extensions), start, chat (WebSocket), cookbook | JavaScript fetch, background tasks |

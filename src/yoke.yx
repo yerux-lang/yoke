@@ -141,6 +141,18 @@ fn valid_location(location: view String) -> Bool {
 }
 
 /// Redirect an untrusted return target only to a path on this origin.
+/// `response.cache_control`: set the `Cache-Control` of an answer to `directives`, such as
+/// "public, max-age=3600". It replaces one the answer had; an answer of a request with a session or cookies
+/// also gets `no-store`.
+pub fn cache_control(answer: mut Response, directives: view String) {
+  var kept = List<(String, String)>.new()
+  for i in 0..answer.headers.len() {
+    if !answer.headers.at(i).0.to_lower().eq("cache-control") { kept.push(answer.headers.at(i).clone()) }
+  }
+  answer.headers = move kept
+  server.add_header(answer, "Cache-Control", directives)
+}
+
 pub fn local_redirect(location: view String) -> Response {
   if !location.starts_with("/") || location.starts_with("//") { return server.text(400, "invalid redirect location") }
   return redirect(location)
@@ -461,6 +473,11 @@ pub struct Config {
   session_partitioned: Bool,
   /// the most parts of a `multipart/form-data` request; more get 413
   max_form_parts: Int,
+  /// `MAX_COOKIE_SIZE`: the most bytes of a cookie's name and value, and of the session cookie's value, 64 to
+  /// 4096 (4000)
+  max_cookie_size: Int,
+  /// `DEBUG`: the 500 of a panic says where it was and what it said. Never on a public server.
+  debug: Bool,
   /// where `open_resource` reads from
   root_path: String,
   /// where `open_instance_resource` reads from: what belongs to one installation and not to the sources
@@ -494,6 +511,8 @@ pub fn configure(secret_key: view String) -> Config {
     session_httponly: true,
     session_partitioned: false,
     max_form_parts: 64,
+    max_cookie_size: 4000,
+    debug: false,
     root_path: String.from("."),
     instance_path: String.from("instance"),
     session_cookie: String.from("session"),
@@ -520,7 +539,7 @@ pub fn configure(secret_key: view String) -> Config {
   }
 }
 
-struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String>, max_streams: Option<Int>, proxy_hops: Option<Int>, session_samesite: Option<String>, session_domain: Option<String>, session_path: Option<String>, session_httponly: Option<Bool>, session_partitioned: Option<Bool>, max_form_parts: Option<Int>, root_path: Option<String>, instance_path: Option<String> }
+struct FileSettings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int>, log_level: Option<String>, access_log: Option<Bool>, security_headers: Option<Bool>, catch_panics: Option<Bool>, session_database: Option<String>, workers: Option<Int>, queue: Option<Int>, read_timeout_ms: Option<Int>, write_timeout_ms: Option<Int>, idle_timeout_ms: Option<Int>, server_name: Option<String>, max_streams: Option<Int>, proxy_hops: Option<Int>, session_samesite: Option<String>, session_domain: Option<String>, session_path: Option<String>, session_httponly: Option<Bool>, session_partitioned: Option<Bool>, max_form_parts: Option<Int>, max_cookie_size: Option<Int>, debug: Option<Bool>, root_path: Option<String>, instance_path: Option<String> }
 
 derive FromConfig for FileSettings
 
@@ -566,6 +585,14 @@ fn apply(c: mut Config, found: view FileSettings) -> Result<Bool, String> {
   }
   match found.session_httponly { Some(value) => { c.session_httponly = value } None => {} }
   match found.session_partitioned { Some(value) => { c.session_partitioned = value } None => {} }
+  match found.max_cookie_size {
+    Some(value) => {
+      if value < 64 || value > 4096 { return Err("max_cookie_size is 64 to 4096") }
+      c.max_cookie_size = value
+    }
+    None => {}
+  }
+  match found.debug { Some(value) => { c.debug = value } None => {} }
   match found.max_form_parts {
     Some(value) => {
       if value < 1 || value > 10000 { return Err("max_form_parts is 1 to 10000") }
@@ -631,7 +658,7 @@ impl Config {
     }
     var given = List<json.Member>.new()
     var own = List<(String, String)>.new()
-    let known = String.from("secret_key static_folder template_folder session_lifetime secure_cookies csrf max_body log_level access_log security_headers catch_panics session_database workers queue read_timeout_ms write_timeout_ms idle_timeout_ms server_name max_streams proxy_hops session_samesite session_domain session_path session_httponly session_partitioned max_form_parts root_path instance_path").split(" ")
+    let known = String.from("secret_key static_folder template_folder session_lifetime secure_cookies csrf max_body log_level access_log security_headers catch_panics session_database workers queue read_timeout_ms write_timeout_ms idle_timeout_ms server_name max_streams proxy_hops session_samesite session_domain session_path session_httponly session_partitioned max_form_parts max_cookie_size debug root_path instance_path").split(" ")
     for i in 0..members.len() {
       let name = members.at(i).key.to_lower()
       if known.contains(name) {
@@ -661,7 +688,7 @@ impl Config {
       max_streams: json_int(object, "max_streams", wrong), proxy_hops: json_int(object, "proxy_hops", wrong),
       session_samesite: json_text(object, "session_samesite", wrong), session_domain: json_text(object, "session_domain", wrong),
       session_path: json_text(object, "session_path", wrong), session_httponly: json_bool(object, "session_httponly", wrong),
-      session_partitioned: json_bool(object, "session_partitioned", wrong), max_form_parts: json_int(object, "max_form_parts", wrong),
+      session_partitioned: json_bool(object, "session_partitioned", wrong), max_form_parts: json_int(object, "max_form_parts", wrong), max_cookie_size: json_int(object, "max_cookie_size", wrong), debug: json_bool(object, "debug", wrong),
       root_path: json_text(object, "root_path", wrong), instance_path: json_text(object, "instance_path", wrong),
     }
     if !wrong.is_empty() { return Err("invalid config {file}: {wrong.join(", ")}") }
@@ -864,6 +891,10 @@ pub struct App<S> {
   converter_checks: List<fn(view String) -> Bool>,
   url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>,
   filters: template.FilterSet,
+  /// the route id of each blueprint's static files and, at the same place, their directory
+  static_ids: List<Int>,
+  static_dirs: List<String>,
+  render_hooks: List<fn(view Context, view String, mut List<json.Member>)>,
   /// the route id of each streaming view, and its pattern
   stream_ids: List<Int>,
   stream_patterns: List<String>,
@@ -949,6 +980,9 @@ fn new_app<S>() -> App<S> {
     converter_checks: List<fn(view String) -> Bool>.new(),
     url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>.new(),
     filters: template.filter_set(),
+    static_ids: List<Int>.new(),
+    static_dirs: List<String>.new(),
+    render_hooks: List<fn(view Context, view String, mut List<json.Member>)>.new(),
     stream_ids: List<Int>.new(),
     stream_patterns: List<String>.new(),
     stream_views: List<fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>>.new(),
@@ -973,6 +1007,20 @@ fn is_hex(b: Int) -> Bool { return (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
 fn is_digits(s: view String) -> Bool {
   for i in 0..s.len() {
     if s.byte(i) < 48 || s.byte(i) > 57 { return false }
+  }
+  return !s.is_empty()
+}
+
+// the view of a route that has none of its own
+fn no_view<S>(state: view S, c: mut Context) -> Result<Response, Abort> {
+  return Err(fault(500, "no view for the endpoint {c.endpoint}"))
+}
+
+// an identifier: a letter or `_`, then letters, digits and `_`
+fn is_name(s: view String) -> Bool {
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || (i > 0 && b >= 48 && b <= 57)) { return false }
   }
   return !s.is_empty()
 }
@@ -1029,8 +1077,14 @@ impl < S > App<S> {
   /// `methods` is a list such as "GET,POST"; `rule` such as "/post/<int:id>/edit"; `endpoint` names it for url_for
   /// (a blueprint puts its name in front).
   fn route(mut self, methods: Text, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>) {
+    let asked = String.from(rule)
+    self.add_route(methods, asked, endpoint, move view_fn)
+  }
+
+  // `route` for a rule made at run time
+  fn add_route(mut self, methods: Text, rule: view String, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>) {
     var full = self.prefix.clone()
-    full.push_str(String.from(rule))
+    full.push_str(rule)
     var named = self.name.clone()
     if !named.is_empty() { named.push_str(".") }
     named.push_str(String.from(endpoint))
@@ -1247,6 +1301,54 @@ impl < S > App<S> {
     self.teardown.push(move hook)
   }
 
+  /// `bp.before_app_request`: a hook registered from a blueprint's `register` that runs before every view of the
+  /// application.
+  fn before_app_request(mut self, hook: fn(view S, mut Context) -> Result<Option<Response>, Abort>) {
+    self.before.push(move hook)
+  }
+
+  /// `bp.after_app_request`: `after_request` for every view, from a blueprint's `register`.
+  fn after_app_request(mut self, hook: fn(view S, mut Context, mut Response)) {
+    self.after_scopes.push(String.new())
+    self.after.push(move hook)
+  }
+
+  /// `app.add_url_rule` without a view: the rule and its endpoint now, the view with `endpoint` later. Until
+  /// then the route answers 500.
+  fn add_url_rule(mut self, methods: Text, rule: Text, endpoint: Text) {
+    self.route(methods, rule, endpoint, move |state, c| no_view(state, c))
+  }
+
+  /// `app.endpoint`: the view of the endpoint `name` (with its blueprint's name, as `url_for` takes it). Panics
+  /// for a name that no rule registered.
+  fn endpoint(mut self, name: view String, view_fn: fn(view S, mut Context) -> Result<Response, Abort>) {
+    var full = self.name.clone()
+    if !full.is_empty() { full.push_str(".") }
+    full.push_str(name)
+    for i in 0..self.endpoints.len() {
+      if self.endpoints.at(i).eq(full) {
+        self.views.set(i, move view_fn)
+        return
+      }
+    }
+    panic("no rule has the endpoint {full}")
+  }
+
+  /// A blueprint's `static_folder`: GET `<its prefix><url_path>/<path:filename>` serves the files below
+  /// `directory`, and `url_for` names it `<blueprint>.static`. The request hooks run for it.
+  fn static_files(mut self, url_path: view String, directory: view String) {
+    self.static_ids.push(self.views.len())
+    self.static_dirs.push(directory.clone())
+    let rule = "{url_path}/<path:filename>"
+    self.add_route("GET", rule, "static", move |state, c| no_view(state, c))
+  }
+
+  /// `before_render_template`: `hook(context, name, data)` runs before each template is drawn (the name is
+  /// "<string>" for `render_string`) and may add to the data.
+  fn before_render(mut self, hook: fn(view Context, view String, mut List<json.Member>)) {
+    self.render_hooks.push(move hook)
+  }
+
   /// No CSRF check for the endpoint or blueprint `name`. Only for views that do not trust the session cookie,
   /// such as an API that takes a token.
   fn csrf_exempt(mut self, name: view String) {
@@ -1365,6 +1467,8 @@ pub struct Context {
   settings: List<(String, String)>,
   trust_proxy: Bool,
   url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>,
+  render_hooks: List<fn(view Context, view String, mut List<json.Member>)>,
+  max_cookie_size: Int,
   proxy_hops: Int,
   secret_fallbacks: List<String>,
 }
@@ -1537,6 +1641,25 @@ impl Context {
     return or_empty(self.header(":remote-addr"))
   }
 
+  /// `access_route`: the client's address and then each proxy's, as `X-Forwarded-For` says when `trust_proxy` is
+  /// on (the header is the client's to write: only the last `proxy_hops` entries are from your proxies);
+  /// otherwise the peer's address alone.
+  fn access_route(view self) -> List<String> {
+    var out = List<String>.new()
+    if self.trust_proxy {
+      let hops = self.header_all("x-forwarded-for").split(",")
+      for i in 0..hops.len() {
+        let one = String.from(hops.at(i).trim())
+        if !one.is_empty() { out.push(move one) }
+      }
+    }
+    if out.is_empty() {
+      let peer = or_empty(self.header(":remote-addr"))
+      if !peer.is_empty() { out.push(move peer) }
+    }
+    return move out
+  }
+
   /// The host the client asked for, with its port when it sent one; with `trust_proxy`, what the proxy says.
   fn host(view self) -> String {
     if self.trust_proxy {
@@ -1672,7 +1795,7 @@ impl Context {
   /// SameSite=Lax and, with `secure_cookies`, Secure. The value may not hold spaces, quotes, commas,
   /// semicolons or backslashes; the visitor can read and change it (see `set_signed_cookie`).
   fn set_cookie(mut self, name: view String, value: view String, max_age_s: Int) -> Result<Bool, Abort> {
-    if !cookie_token(name, false) || !cookie_token(value, true) || name.len() + value.len() > 4000 {
+    if !cookie_token(name, false) || !cookie_token(value, true) || name.len() + value.len() > self.max_cookie_size {
       return Err(fault(500, "the cookie {name} has a character or a length that a cookie cannot carry"))
     }
     var age = String.new()
@@ -1687,7 +1810,7 @@ impl Context {
   /// `var options = yoke.cookie_options()`, then change its fields. `secure_cookies` still adds `Secure`, and
   /// "None" needs it, as browsers do.
   fn set_cookie_with(mut self, name: view String, value: view String, options: view CookieOptions) -> Result<Bool, Abort> {
-    if !cookie_token(name, false) || !cookie_token(value, true) || name.len() + value.len() > 4000 {
+    if !cookie_token(name, false) || !cookie_token(value, true) || name.len() + value.len() > self.max_cookie_size {
       return Err(fault(500, "the cookie {name} has a character or a length that a cookie cannot carry"))
     }
     let secure = options.secure || self.secure_cookies
@@ -1760,19 +1883,30 @@ impl Context {
   }
 
   /// `response.add_etag()` and `make_conditional(request)`: a 200 answer to a GET or HEAD gets an `ETag` of its
-  /// body unless it has one, and becomes an empty 304 when the request's `If-None-Match` holds it.
+  /// body unless it has one, and becomes an empty 304 when the request's `If-None-Match` holds it. Without that
+  /// header, an answer with a `Last-Modified` no later than `If-Modified-Since` becomes the 304.
   fn make_conditional(view self, answer: mut Response) {
     if !(self.method.eq("GET") || self.method.eq("HEAD")) || answer.status != 200 { return }
     var tag = String.new()
+    var modified = String.new()
     for i in 0..answer.headers.len() {
       if answer.headers.at(i).0.to_lower().eq("etag") { tag = answer.headers.at(i).1.clone() }
+      if answer.headers.at(i).0.to_lower().eq("last-modified") { modified = answer.headers.at(i).1.clone() }
     }
     if tag.is_empty() {
       if answer.body.is_empty() { return }
       tag = "\"{hash.sha256(answer.body).slice(0, 32)}\""
       server.add_header(answer, "ETag", tag)
     }
-    if !listed_tag(self.header_all("if-none-match"), tag) { return }
+    let tags = self.header_all("if-none-match")
+    if !tags.is_empty() {
+      if !listed_tag(tags, tag) { return }
+    } else {
+      match (date_seconds(modified), date_seconds(or_empty(self.header("if-modified-since")))) {
+        (Some(changed), Some(since)) => { if changed > since { return } }
+        _ => { return }
+      }
+    }
     answer.status = 304
     answer.body = String.new()
     var kept = List<(String, String)>.new()
@@ -2085,12 +2219,29 @@ impl Context {
     return self.render_page("<string>", source, move data)
   }
 
+  /// `get_template_attribute(template, macro)(args..)`: what the macro `name` of the template `file` writes
+  /// when called with `args`.
+  fn call_macro(mut self, file: view String, name: view String, args: view List<json.Value>) -> Result<String, Abort> {
+    if !is_name(name) || file.contains("\"") || file.contains("%") { return Err(fault(500, "{file}: {name} is not a macro of a template")) }
+    var data = json.record()
+    var passed = String.new()
+    for i in 0..args.len() {
+      data.put("yoke_arg{i}", args.at(i).clone())
+      if i > 0 { passed.push_str(", ") }
+      passed.push_str("yoke_arg{i}")
+    }
+    let source = "{{% from \"{file}\" import {name} %}}{{{{ {name}({passed}) }}}}"
+    let drawn = self.render_page("<string>", source, data.value())?
+    return Ok(drawn.body.clone())
+  }
+
   fn render_page(mut self, name: view String, source: view String, data: json.Value) -> Result<Response, Abort> {
     var members = List<json.Member>.new()
     match data {
       Obj(given) => { members = given.clone() }
       _ => {}
     }
+    for i in 0..self.render_hooks.len() { self.render_hooks.at(i)(self, name, members) }
     for i in 0..self.shared_data.len() {
       var given = false
       for k in 0..members.len() {
@@ -2348,6 +2499,7 @@ fn read_members(values: view json.Value, out: mut Map<String, String>) {
 
 // the signed session cookie; a permanent session outlives the browser: the cookie says for how long
 fn session_cookie_header(answer: mut Response, cfg: view Config, payload: view String, permanent: Bool) -> Bool {
+  if payload.len() + 65 > cfg.max_cookie_size { return false }
   if !server.set_signed_session_cookie(answer, cfg.session_cookie, payload, cfg.secret_key) { return false }
   if cfg.secure_cookies || permanent || !cfg.session_domain.is_empty() || !cfg.session_samesite.eq("Lax") || !cfg.session_path.eq("/") || !cfg.session_httponly || cfg.session_partitioned {
     let set = answer.headers.pop()
@@ -2419,6 +2571,7 @@ pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, Stri
   if !valid_cookie_path(cfg.session_path) { return Err("session_path starts with / and has no `;`") }
   if cfg.session_partitioned && !cfg.secure_cookies { return Err("session_partitioned needs secure_cookies") }
   if cfg.max_form_parts < 1 || cfg.max_form_parts > 10000 { return Err("max_form_parts is 1 to 10000") }
+  if cfg.max_cookie_size < 64 || cfg.max_cookie_size > 4096 { return Err("max_cookie_size is 64 to 4096") }
   var templates = template.templates()
   for i in 0..cfg.templates.names.len() { templates.add(cfg.templates.names.at(i), cfg.templates.sources.at(i)) }
   for i in 0..cfg.templates.global_names.len() { templates.add_global(cfg.templates.global_names.at(i), cfg.templates.global_values.at(i).clone()) }
@@ -2569,6 +2722,8 @@ impl < S: Application > Core<S> {
       settings: self.cfg.values.clone(),
       trust_proxy: self.cfg.trust_proxy,
       url_hooks: List<fn(view Context, view String, mut List<(String, String)>)>.new(),
+      render_hooks: List<fn(view Context, view String, mut List<json.Member>)>.new(),
+      max_cookie_size: self.cfg.max_cookie_size,
       proxy_hops: self.cfg.proxy_hops,
       secret_fallbacks: self.cfg.secret_key_fallbacks.clone(),
     })
@@ -2653,6 +2808,12 @@ impl < S: Application > Core<S> {
     let processors = applying(app.processor_scopes, c.endpoint)
     for k in 0..processors.len() { app.processors.at(processors.at(k))(self.app, c, added) }
     c.shared_data = move added
+    for i in 0..app.static_ids.len() {
+      if app.static_ids.at(i) == id {
+        let wanted = c.view_arg("filename")
+        return c.send_from_directory(app.static_dirs.at(i), wanted, "")
+      }
+    }
     return app.views.at(id)(self.app, c)
   }
 
@@ -2675,6 +2836,7 @@ impl < S: Application > Core<S> {
     // the application is made for this request alone: its hooks pass to the context
     while !app.url_hooks.is_empty() { c.url_hooks.push(app.url_hooks.pop()) }
     c.filters.take(app.filters)
+    while !app.render_hooks.is_empty() { c.render_hooks.push(app.render_hooks.remove(0)) }
     c.sinks = !app.log_sinks.is_empty()
     let begin = Event { name: String.from(REQUEST_STARTED), detail: String.new() }
     for i in 0..app.receivers.len() {
@@ -2965,8 +3127,16 @@ impl < S: Application > Server<S> {
     let shared = self.core.clone()
     let given = request_copy(req)
     let said = String.from(what)
+    let told = String.from(what)
     match recover.catch(move || shared.get().failure(given, said)) {
-      Ok(answer) => { return move answer }
+      Ok(answer) => {
+        if self.core.get().cfg.debug {
+          var shown = server.text(500, "panic in {req.method} {req.path}\n{told}\n")
+          add_security_headers(self.core.get().cfg, shown, false)
+          return move shown
+        }
+        return move answer
+      }
       Err(info) => {
         print("panic while answering it: {info.message} at {info.location}")
         return server.text(500, "Internal Server Error")

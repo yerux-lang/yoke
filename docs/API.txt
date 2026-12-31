@@ -1,6 +1,8 @@
 cli: fn command<S>(name: view String, help: view String, run: fn(view S, view List<String>) -> Int) -> Command<S>
 cli: fn dispatch<S: yoke.Application>(app: S, cfg: yoke.Config, commands: view List<Command<S>>, args: view List<String>) -> Int
 cli: fn load_env(path: view String) -> Result<Int, String>
+cli: fn snapshot(directories: view List<String>) -> String
+cli: fn watch(build: view List<String>, serve: view List<String>, directories: view List<String>, every_ms: Int, looks: Int) -> Int
 cli: struct Command
 jwt: fn decode(token: view String, key: view String) -> Result<json.Value, String>
 jwt: fn encode(claims: view json.Value, key: view String, lifetime_s: Int) -> String
@@ -42,11 +44,16 @@ testing: fn live<S: yoke.Application>(app: S, cfg: yoke.Config, visit: shared fn
 testing: fn request_context<S: yoke.Application>(app: S, cfg: yoke.Config, method: view String, target: view String) -> yoke.Context
 testing: struct Client
 testing: struct Session
+yoke: App.fn add_route(mut self, methods: Text, rule: view String, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
+yoke: App.fn add_url_rule(mut self, methods: Text, rule: Text, endpoint: Text)
 yoke: App.fn add_view<V: View>(mut self, methods: Text, rule: Text, endpoint: Text, item: V)
+yoke: App.fn after_app_request(mut self, hook: fn(view S, mut Context, mut Response))
 yoke: App.fn after_blueprint_request(mut self, hook: fn(view S, mut Context, mut Response))
 yoke: App.fn after_request(mut self, hook: fn(view S, mut Context, mut Response))
 yoke: App.fn any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
+yoke: App.fn before_app_request(mut self, hook: fn(view S, mut Context) -> Result<Option<Response>, Abort>)
 yoke: App.fn before_blueprint_request(mut self, hook: fn(view S, mut Context) -> Result<Option<Response>, Abort>)
+yoke: App.fn before_render(mut self, hook: fn(view Context, view String, mut List<json.Member>))
 yoke: App.fn before_request(mut self, hook: fn(view S, mut Context) -> Result<Option<Response>, Abort>)
 yoke: App.fn blueprint_any_errorhandler(mut self, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
 yoke: App.fn blueprint_context_processor(mut self, processor: fn(view S, mut Context, mut List<json.Member>))
@@ -57,6 +64,7 @@ yoke: App.fn context_processor(mut self, processor: fn(view S, mut Context, mut 
 yoke: App.fn converter(mut self, name: view String, accepts: fn(view String) -> Bool)
 yoke: App.fn csrf_exempt(mut self, name: view String)
 yoke: App.fn delete(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
+yoke: App.fn endpoint(mut self, name: view String, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
 yoke: App.fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
 yoke: App.fn errorhandler_for(mut self, class: view String, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>)
 yoke: App.fn get(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
@@ -68,6 +76,7 @@ yoke: App.fn register_blueprint(mut self, url_prefix: Text, name: Text, register
 yoke: App.fn register_subdomain(mut self, subdomain: Text, url_prefix: Text, name: Text, register: fn(mut App<S>))
 yoke: App.fn route(mut self, methods: Text, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>)
 yoke: App.fn sock(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut websocket.Socket) -> Result<Bool, Abort>)
+yoke: App.fn static_files(mut self, url_path: view String, directory: view String)
 yoke: App.fn stream(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context, mut server.Stream) -> Result<Bool, Abort>)
 yoke: App.fn teardown_blueprint_request(mut self, hook: fn(view S, view Context, view Response))
 yoke: App.fn teardown_request(mut self, hook: fn(view S, view Context, view Response))
@@ -91,6 +100,7 @@ yoke: Config.fn open_instance_resource(view self, name: view String) -> Result<S
 yoke: Config.fn open_resource(view self, name: view String) -> Result<String, String>
 yoke: Config.fn set(mut self, name: view String, value: view String)
 yoke: Context.fn accept_languages(view self) -> List<String>
+yoke: Context.fn access_route(view self) -> List<String>
 yoke: Context.fn after_this_request(mut self, change: fn(mut Response))
 yoke: Context.fn arg(view self, name: view String) -> Option<String>
 yoke: Context.fn args_list(view self, name: view String) -> List<String>
@@ -99,6 +109,7 @@ yoke: Context.fn basic_auth(view self) -> Option<(String, String)>
 yoke: Context.fn bearer_token(view self) -> Option<String>
 yoke: Context.fn best_language(view self, offered: view List<String>) -> Option<String>
 yoke: Context.fn blueprint(view self) -> String
+yoke: Context.fn call_macro(mut self, file: view String, name: view String, args: view List<json.Value>) -> Result<String, Abort>
 yoke: Context.fn content_length(view self) -> Option<Int>
 yoke: Context.fn cookie(view self, name: view String) -> Option<String>
 yoke: Context.fn csrf_token(mut self) -> Result<String, Abort>
@@ -172,6 +183,7 @@ yoke: fn abort(code: Int) -> Abort
 yoke: fn abort_class(class: view String, code: Int, message: view String) -> Abort
 yoke: fn abort_json(code: Int, value: view json.Value) -> Abort
 yoke: fn abort_with(code: Int, message: view String) -> Abort
+yoke: fn cache_control(answer: mut Response, directives: view String)
 yoke: fn configure(secret_key: view String) -> Config
 yoke: fn cookie_options() -> CookieOptions
 yoke: fn error_class(a: view Abort) -> String

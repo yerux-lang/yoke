@@ -2,6 +2,9 @@
 import yoke
 import std.env
 import std.fs
+import std.path
+import std.process
+import std.time
 
 pub struct Command<S> { name: String, help: String, run: fn(view S, view List<String>) -> Int }
 
@@ -9,7 +12,7 @@ pub fn command<S>(name: view String, help: view String, run: fn(view S, view Lis
   return Command<S> { name: name.clone(), help: help.clone(), run: move run }
 }
 
-const RUN_USAGE: Text = "run [PORT] | run [--host ADDRESS] [--port PORT]"
+const RUN_USAGE: Text = "run [--reload] [PORT] | run [--reload] [--host ADDRESS] [--port PORT]"
 
 fn usage<S>(commands: view List<Command<S>>) {
   print("commands:\n  {RUN_USAGE}  serve (127.0.0.1:5000)\n  routes        list the routes\n  config        show the settings\n  help [NAME]   this text, or a command's")
@@ -39,6 +42,116 @@ pub fn load_env(path: view String) -> Result<Int, String> {
     set = set + 1
   }
   return Ok(set)
+}
+
+// name, size and change time of every file below `directory`
+fn files_below(directory: view String, found: mut List<String>, depth: Int) {
+  let entries = match fs.read_dir(directory) { Ok(names) => { move names } Err(_) => { return } }
+  for i in 0..entries.len() {
+    if entries.at(i).starts_with(".") || entries.at(i).eq("target") { continue }
+    let file = path.join(directory, entries.at(i))
+    match fs.metadata(file) {
+      Ok(about) => {
+        if fs.is_dir(file) {
+          if depth < 16 { files_below(file, found, depth + 1) }
+        } else { found.push("{file} {about.size} {about.modified_ns}") }
+      }
+      Err(_) => {}
+    }
+  }
+}
+
+/// What the files below `directories` are now: it differs once one is added, removed or written.
+pub fn snapshot(directories: view List<String>) -> String {
+  var found = List<String>.new()
+  for i in 0..directories.len() { files_below(directories.at(i), found, 0) }
+  found.sort()
+  return found.join("\n")
+}
+
+fn started(program: view String, args: view List<String>) -> Option<process.Child> {
+  var command = process.command(program)
+  for i in 0..args.len() { command.arg(args.at(i)) }
+  match process.start(command) {
+    Ok(child) => { return Some(move child) }
+    Err(problem) => {
+      print("reload: cannot start {program}: {problem.message}")
+      return None
+    }
+  }
+}
+
+// run the preparing command to its end; false when it fails
+fn prepared(program: view String, args: view List<String>) -> Bool {
+  match started(program, args) {
+    Some(child) => {
+      var running = move child
+      match running.wait() { Ok(status) => { return status.success() } Err(_) => { return false } }
+    }
+    None => { return false }
+  }
+}
+
+/// The reloader: run `build` and then `serve` (each a program and its arguments), and again each time a file below
+/// `directories` changes, looking every `every_ms` milliseconds. A build that fails keeps nothing running until the
+/// next change. It looks `looks` times (0: for ever) and answers how often `serve` was started.
+pub fn watch(build: view List<String>, serve: view List<String>, directories: view List<String>, every_ms: Int, looks: Int) -> Int {
+  var build_args = List<String>.new()
+  for i in 1..build.len() { build_args.push(build.at(i).clone()) }
+  var serve_args = List<String>.new()
+  for i in 1..serve.len() { serve_args.push(serve.at(i).clone()) }
+  var starts = 0
+  var looked = 0
+  var seen = String.new()
+  var running: Option<process.Child> = None
+  while looks == 0 || looked < looks {
+    let now = snapshot(directories)
+    if looked == 0 || !now.eq(seen) {
+      seen = move now
+      stop_child(move running)
+      running = None
+      if build.is_empty() || prepared(build.at(0), build_args) {
+        running = started(serve.at(0), serve_args)
+        if running.is_some() { starts = starts + 1 }
+      }
+    }
+    looked = looked + 1
+    time.sleep_ms(every_ms)
+  }
+  stop_child(move running)
+  return starts
+}
+
+fn stop_child(running: Option<process.Child>) {
+  match move running {
+    Some(child) => {
+      var old = move child
+      let _ = old.kill()
+      let _ = old.wait()
+    }
+    None => {}
+  }
+}
+
+// `run --reload`: build src/main.yx and run it with `rest`, again after each change below src and templates
+fn reload(rest: view List<String>) -> Int {
+  if !fs.is_file("src/main.yx") {
+    print("run --reload needs src/main.yx: start it in the project's directory")
+    return 2
+  }
+  let output = path.join("target", "yoke-reload")
+  let _ = fs.create_dir_all("target")
+  var build = List<String>.new()
+  for word in ["yerux", "build", "src/main.yx", "-o"] { build.push(String.from(word)) }
+  build.push(output.clone())
+  var serve = List<String>.new()
+  serve.push(output.clone())
+  serve.push(String.from("run"))
+  for i in 0..rest.len() { serve.push(rest.at(i).clone()) }
+  var directories = List<String>.new()
+  for word in ["src", "templates", "static"] { directories.push(String.from(word)) }
+  let _ = watch(build, serve, directories, 500, 0)
+  return 0
 }
 
 // the address and port of `run`, None for wrong usage
@@ -73,7 +186,7 @@ fn show(cfg: view yoke.Config) {
   print("secret_key_fallbacks = ({cfg.secret_key_fallbacks.len()} keys, not shown)")
   print("session_samesite = {cfg.session_samesite}\nsession_domain = {cfg.session_domain}")
   print("session_path = {cfg.session_path}\nsession_httponly = {cfg.session_httponly}\nsession_partitioned = {cfg.session_partitioned}")
-  print("max_form_parts = {cfg.max_form_parts}\nroot_path = {cfg.root_path}\ninstance_path = {cfg.instance_path}")
+  print("max_form_parts = {cfg.max_form_parts}\nmax_cookie_size = {cfg.max_cookie_size}\ndebug = {cfg.debug}\nroot_path = {cfg.root_path}\ninstance_path = {cfg.instance_path}")
   for i in 0..cfg.values.len() {
     let name = cfg.values.at(i).0.clone()
     let lower = name.to_lower()
@@ -89,6 +202,14 @@ pub fn dispatch<S: yoke.Application>(app: S, cfg: yoke.Config, commands: view Li
   var rest = List<String>.new()
   for i in 1..args.len() { rest.push(args.at(i).clone()) }
   if name.eq("run") {
+    var others = List<String>.new()
+    for i in 0..rest.len() {
+      if !rest.at(i).eq("--reload") { others.push(rest.at(i).clone()) }
+    }
+    if others.len() < rest.len() {
+      if listening(others).is_none() { print("usage: {RUN_USAGE}"); return 2 }
+      return reload(others)
+    }
     match listening(rest) {
       Some(address) => { return yoke.run_at(move app, move cfg, address.0, address.1) }
       None => { print("usage: {RUN_USAGE}"); return 2 }

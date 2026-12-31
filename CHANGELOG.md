@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Applications: `add_url_rule` and `endpoint`, `before_app_request` and `after_app_request` from a blueprint,
+  `App.static_files` for a blueprint's own files and `App.before_render`.
+- Requests and answers: `c.access_route`, `yoke.cache_control`, `If-Modified-Since` in `make_conditional` and
+  `c.call_macro`.
+- Settings: `max_cookie_size` and `debug` (the 500 of a panic says where and what).
+- `run --reload` (and `cli.watch`, `cli.snapshot`): the server is built and started again when a file changes.
+
 ## 1.9.0
 
 - Templates: `{% set name %}…{% endset %}`, `{% autoescape false %}`, `namespace()` with `{% set ns.name = … %}`,
